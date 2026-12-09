@@ -1,4 +1,4 @@
-﻿// Nightfall - Copyright (C) 2026 DaUnknown-0
+// Nightfall - Copyright (C) 2026 DaUnknown-0
 // Licensed under GPL-3.0-or-later. See LICENSE for details.
 
 using System;
@@ -76,7 +76,7 @@ namespace Nightfall {
         }
 
         private void Start() {
-            GpuModels.Begin(this);
+            Nf2Fetch.Begin(this);
             if (_busy) return;
             this.StartCoroutine(CoCheckForUpdate());
             SceneManager.add_sceneLoaded((Action<Scene, LoadSceneMode>)OnSceneLoaded);

@@ -33,13 +33,12 @@
  * player standing on a ladder's line is treated as on the ladder - and since a ladder's segment
  * is inside a wall band in the map data, no walking player is ever there.
  *
- * The platform is also SHOWN: Scene3D builds its disc at twenty-four positions along the ride
- * and this file tells it each frame which one to reveal (SetPlatformPosition).
+ * The platform is also SHOWN: a package node named ride_platform is modelled at the platform's left
+ * position and moved by PlatformOffset every frame (NfWorld.MatrixOf).
  */
 
 using System;
 using System.Collections.Generic;
-using Nightfall.Core;
 using UnityEngine;
 
 namespace Nightfall;
@@ -74,16 +73,15 @@ public static class NightfallRides
         zipValid = false;
     }
 
-    /// Finds the rides in the current map. Called right before the world is built so the platform
-    /// spec can go into the build; harmless on maps that have none of them.
-    public static Scene3D.PlatformSpec Discover()
+    /// Finds the rides in the current map. Called when the view comes up; harmless on maps that
+    /// have none of them.
+    public static void Discover()
     {
         Clear();
-        var spec = new Scene3D.PlatformSpec();
         try
         {
             var ship = ShipStatus.Instance;
-            if (ship == null) return spec;
+            if (ship == null) return;
 
             // ---- platform ----
             try
@@ -103,13 +101,6 @@ public static class NightfallRides
                             platformRadius = Mathf.Clamp(sr.bounds.extents.x, 0.4f, 1.5f);
                     }
                     catch { }
-                    spec = new Scene3D.PlatformSpec
-                    {
-                        Left = new NfVec2(l.x, l.y),
-                        Right = new NfVec2(r.x, r.y),
-                        Radius = platformRadius,
-                        Valid = true,
-                    };
                     NightfallPlugin.Logger?.LogInfo(
                         $"[Nightfall] moving platform found: left ({l.x:0.##}, {l.y:0.##}), right ({r.x:0.##}, {r.y:0.##}), radius {platformRadius:0.##}.");
                 }
@@ -158,25 +149,13 @@ public static class NightfallRides
         {
             NightfallPlugin.Logger?.LogWarning($"[Nightfall] ride discovery failed: {e.Message}");
         }
-        return spec;
     }
 
     /// Tells the scene where the platform is right now, so the matching slot is drawn.
-    public static void SyncPlatform(Scene3D scene)
-    {
-        if (scene == null || platform == null) return;
-        try
-        {
-            var p = platform.transform.position;
-            scene.SetPlatformPosition(new NfVec2(p.x, p.y));
-        }
-        catch { platform = null; }
-    }
-
     /// The ground under a player on a ride, or null when they are simply walking.
-    public static float? GroundOverride(Vector2 pos, Scene3D scene)
+    public static float? GroundOverride(Vector2 pos)
     {
-        if (scene == null) return null;
+        if (!NfWorld.Ready) return null;
 
         // Platform: the disc under the player's feet is the ride, whatever the pit says.
         if (platform != null)
@@ -189,8 +168,8 @@ public static class NightfallRides
                 if (dx * dx + dy * dy <= reach * reach)
                 {
                     // The deck the platform serves is the one its use positions stand on.
-                    float gl = scene.GroundAt(new NfVec2(platformLeftUse.x, platformLeftUse.y));
-                    float gr = scene.GroundAt(new NfVec2(platformRightUse.x, platformRightUse.y));
+                    float gl = G(platformLeftUse);
+                    float gr = G(platformRightUse);
                     return Mathf.Max(gl, gr);
                 }
             }
@@ -204,23 +183,38 @@ public static class NightfallRides
             var dir = (ld.Top - ld.Bottom).normalized;
             // Sample the decks a little PAST each end: the ends themselves sit in the wall band
             // the ladder climbs, where GroundAt would read the wrong side.
-            float g0 = scene.GroundAt(ToNf(ld.Bottom - dir * 0.45f));
-            float g1 = scene.GroundAt(ToNf(ld.Top + dir * 0.45f));
+            float g0 = G(ToNf(ld.Bottom - dir * 0.45f));
+            float g1 = G(ToNf(ld.Top + dir * 0.45f));
             return Mathf.Lerp(g0, g1, Smooth(t));
         }
 
         // Zipline: the same along the cable, between the two landings' grounds.
         if (zipValid && OnSegment(pos, zipTop, zipBottom, ZiplineTolerance, out float zt))
         {
-            float g0 = scene.GroundAt(ToNf(zipLandTop));
-            float g1 = scene.GroundAt(ToNf(zipLandBottom));
+            float g0 = G(ToNf(zipLandTop));
+            float g1 = G(ToNf(zipLandBottom));
             return Mathf.Lerp(g0, g1, zt);
         }
 
         return null;
     }
 
-    private static NfVec2 ToNf(Vector2 v) => new(v.x, v.y);
+    private static Vector2 ToNf(Vector2 v) => v;
+
+    private static float G(Vector2 p) => NfWorld.GroundAt(p.x, p.y) ?? 0f;
+
+    /// Current offset of the moving platform from where the package models it (its left position).
+    public static Vector3 PlatformOffset()
+    {
+        try
+        {
+            if (platform == null) return Vector3.zero;
+            var p = platform.transform.position;
+            var l = platform.LeftPosition;
+            return new Vector3(p.x - l.x, 0f, p.y - l.y);
+        }
+        catch { platform = null; return Vector3.zero; }
+    }
 
     private static float Smooth(float t) => t * t * (3f - 2f * t);
 

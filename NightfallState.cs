@@ -1,4 +1,4 @@
-﻿// Nightfall - Copyright (C) 2026 DaUnknown-0
+// Nightfall - Copyright (C) 2026 DaUnknown-0
 // Licensed under GPL-3.0-or-later. See LICENSE for details.
 
 /*
@@ -38,7 +38,6 @@ using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using Hazel;
-using Nightfall.Core;
 using UnityEngine;
 
 namespace Nightfall;
@@ -177,19 +176,9 @@ public static class NightfallState
     private static bool roundOver;
 
     /*
-     * WHICH MAPS THIS FEATURE EXISTS ON.
-     *
-     * The five vanilla maps (Polus, Mira HQ, the Airship, the Fungle, the Skeld) have a described
-     * world, listed in Core.MapAreaRegistry. Anything else (Submerged, custom maps) would go through
-     * the old collider path, and that path was never good enough to play in: a
-     * collider is not a wall, it runs into every door niche and out again, it has no window, sill
-     * or lintel, and the props are photographs of a top-down drawing stood on end. It renders, and
-     * that is exactly the problem - "it renders" reads to a player as "this is what the mod is",
-     * and they judge Polus by Skeld.
-     *
-     * So an undescribed map switches the whole feature off rather than showing its worse half. The
-     * check is on the BUILT MODEL rather than on ShipStatus, because that is the same question
-     * Scene3D.Build asks itself when it chooses between the two paths - one answer, one place.
+     * WHICH MAPS THIS FEATURE EXISTS ON: the ones with a map package (.nf2) that every player has,
+     * the same file for everyone (the handshake carries the start of its SHA-256). Without a package
+     * the view stays off; there is no second, worse way of drawing a map.
      */
     private static string lastLoggedMap = "";
 
@@ -197,26 +186,17 @@ public static class NightfallState
     {
         try
         {
-            var model = SceneGeometry.Current;
-            if (model == null) return false;
-            // An Unknown's Atlas map runs on the Skeld ship, so its key ("skeldship") matches the
-            // Skeld entry in MapAreaRegistry. It must not count as Skeld: an Atlas map only gets the
-            // view through a model package that every player has.
-            string atlasKey = GpuWorld.AtlasActiveKey();
-            bool ok = atlasKey == null && Core.Scene3D.UseAreas && Core.MapAreaRegistry.AppliesTo(model.MapKey);
-            // Or a 3D model package that every player has (GpuWorld, see EveryoneHasWorld).
-            if (!ok) ok = NightfallHandshake.EveryoneHasWorld(GpuWorld.PackKeyForCurrentMap());
-            string shownKey = atlasKey != null ? "atlas:" + atlasKey : model.MapKey;
-            // Only once the handshake had a full round: a map with a model package gets "ok" only after every
-            // client reported it, and an earlier verdict told the host "no world" for a view that came on later.
-            if (!ok && lastLoggedMap != shownKey && NightfallHandshake.Settled)
+            string key = NfWorld.PackKeyForCurrentMap();
+            bool ok = key != null && NightfallHandshake.EveryoneHasWorld(NfWorld.PackIdentity());
+            string shown = key ?? (ShipStatus.Instance != null ? ShipStatus.Instance.name : "?");
+            if (!ok && lastLoggedMap != shown && NightfallHandshake.Settled)
             {
-                lastLoggedMap = shownKey;
+                lastLoggedMap = shown;
                 NightfallPlugin.Logger?.LogInfo(
-                    $"[Nightfall] '{shownKey}' has no described world - the first-person view "
-                    + "stays off on this map (only the maps listed in MapAreaRegistry have a built world).");
+                    $"[Nightfall] '{shown}' has no map package that everyone shares - the first-person view stays off on this map "
+                    + $"(packages are read from {Nf2Package.Folder}).");
                 if (ViewWantedThisRound())
-                    HostChat("Nightfall: this map has no first-person world yet - the view stays off here.");
+                    HostChat("Nightfall: this map has no first-person world for everyone - the view stays off here.");
             }
             return ok;
         }
@@ -312,28 +292,19 @@ public static class NightfallState
     private static void PrebuildTick()
     {
         if (Time.time < nextPrebuildCheck) return;
-        if (NightfallView.HasScene)
-        {
-            // The software world exists; the GPU model (if this map has a package) is read on a
-            // worker thread and built here, before the transformation needs it.
-            if (!GpuWorld.Ready)
-            {
-                nextPrebuildCheck = Time.time + 0.25f;
-                try { GpuWorld.Prepare(); } catch { }
-            }
-            return;
-        }
         nextPrebuildCheck = Time.time + 0.5f;
+        if (NightfallView.HasScene) return;
         try
         {
             if (ShipStatus.Instance == null || !MapIsDescribed()) return;
             if (NightfallPlugin.Enabled != null && !NightfallPlugin.Enabled.Value) return;
             var mode = NightfallOptions.Current;
+            if (ManualOverride) { NightfallView.Prebuild(); return; }
             if (mode == NightfallOptions.Mode.Never || !NightfallHandshake.EveryoneHasMod()) return;
             bool need = mode == NightfallOptions.Mode.Always
                 ? IntroCutscene.Instance != null || AmongUsClient.Instance == null
                   || AmongUsClient.Instance.GameState == InnerNet.InnerNetClient.GameStates.Started
-                : WerewolfInRound() && !NightActive();
+                : WerewolfInRound();
             if (need) NightfallView.Prebuild();
         }
         catch (Exception e) { NightfallPlugin.Logger?.LogWarning($"[Nightfall] prebuild check failed: {e.Message}"); }
@@ -344,7 +315,12 @@ public static class NightfallState
         PrebuildTick();
         bool want = ShouldBeOn();
 
-        if (want && !wasOn)
+        if (want && !wasOn && !NightfallView.HasScene)
+        {
+            // the package is still being read: not a failure, just not yet
+            NightfallView.Prebuild();
+        }
+        else if (want && !wasOn)
         {
             if (activateFailures < MaxActivateTries && Time.time >= nextActivateTry)
             {
@@ -384,41 +360,27 @@ public static class NightfallState
         if (me == null) return;
 
         var v = ViewParams.Default;
-        var pos = me.GetTruePosition();
-        v.Position = new NfVec2(pos.x, pos.y);
+        v.Position = me.GetTruePosition();
         v.Heading = NightfallControls.Heading;
         v.Pitch = NightfallControls.Pitch;
         v.FlashlightDir = NightfallControls.TorchDir;
         v.Time = Time.time;
 
-        // The setting is horizontal; Raster3D's Fov is the vertical angle. Convert with the screen's
-        // aspect ratio (the render keeps it), clamped so the cell culling stays in its valid range.
+        // The setting is horizontal; the projection wants the vertical angle.
         {
-            float hFov = Mathf.Clamp(NightfallPlugin.FieldOfView?.Value ?? 105f, 60f, 110f) * NfMath.Pi / 180f;
+            float hFov = Mathf.Clamp(NightfallPlugin.FieldOfView?.Value ?? 105f, 60f, 110f) * Mathf.Deg2Rad;
             float aspect = Screen.height > 0 ? Screen.width / (float)Screen.height : 16f / 9f;
             if (aspect < 1f) aspect = 1f;
             v.Fov = 2f * MathF.Atan(MathF.Tan(hFov * 0.5f) / aspect);
         }
-        // LocalIsWerewolf() alone is the ROLE, not the HUNT: in "Always" mode the first-person view
-        // is on the whole round, including for a werewolf who has not transformed yet, and without
-        // the wolfForm check that player would see the beast's claws and night vision the entire
-        // game instead of the crew's own torch. The screen has to match the form, not the role.
+        // The screen matches the FORM, not the role: an untransformed werewolf in "Always" carries a
+        // torch like everybody else.
         v.PredatorVision = LocalIsWerewolf() && WolfFormActive();
-        // The beast's distance is blood, not night: with the vanilla blue-grey fog the red
-        // predator tint faded into a dirty violet at range and the picture fell apart into two
-        // colour worlds. Costs nothing - the fog colour is a per-frame constant.
-        if (v.PredatorVision) v.FogColor = new NfColor(0.10f, 0.030f, 0.035f);
 
-        // HOW FAR YOU CAN SEE IS THE GAME'S DECISION, NOT OURS.
-        //
-        // Among Us computes a light radius per player every frame, and during the wolf darkness
-        // Unknown's Collection shrinks it hard. Choosing our own view distance ignored that, and
-        // testing showed the consequence: the first-person view let a player see well beyond what
-        // the game allowed. In a blackout that is not atmosphere, it is an advantage. So both the
-        // torch and the fog are derived from the radius the game itself grants this player right
-        // now, and the config setting only scales that instead of replacing it.
-        float radius = 5f;
-        float maxRadius = 5f;
+        // HOW FAR YOU CAN SEE IS THE GAME'S DECISION. Among Us computes a light radius per player each
+        // frame (Unknown's Collection shrinks it hard in the wolf's night, a lights sabotage shrinks
+        // it too); torch, fog and people are derived from it, the config only scales the torch.
+        float radius = 5f, maxRadius = 5f;
         try
         {
             var ship = ShipStatus.Instance;
@@ -430,40 +392,47 @@ public static class NightfallState
         }
         catch { }
         radius = Mathf.Clamp(radius, 0.6f, 12f);
-
         float scale = Mathf.Clamp(NightfallPlugin.TorchRange?.Value ?? 13f, 4f, 30f) / 13f;
-        v.FlashlightRange = radius * 1.55f * scale;
-        // Past a little over twice the radius everything is fog, so the model can never be used to
-        // read a room the game has already taken away.
+        v.FlashlightRange = Mathf.Max(2f, radius * 1.55f * scale);
         v.ViewDistance = Mathf.Clamp(radius * 2.6f * scale, 4f, 40f);
-        // PEOPLE are bound to the light radius itself (User 2026-10-04): the torch and the fog above
-        // run further so walls and rooms stay readable, but a player or a body is visible no further
-        // than the top-down view shows it, whatever the local TorchRange says (scale is not applied).
+        // People: no further than the top-down view would show them, whatever TorchRange says.
         v.PersonRange = radius * 1.1f;
-
-        // EVERY ROLE WITH BOOSTED VISION GETS A VISIBLY STRONGER LAMP, NOT JUST A LONGER ONE.
-        //
-        // CalculateLightRadius already comes back bigger for an Impostor, a Jackal with the vision
-        // option, a Sidekick, a Spy, a Jester, a Thief or a Lighter mid-ability - TOR patches that
-        // one method for every one of them, and Nightfall never has to know which role it is
-        // talking to. FlashlightRange above already grows with that radius, but a longer range
-        // alone reads as "a little further", not as "a stronger torch" - brightness is what the
-        // falloff curve below actually renders as strength. So the same ratio that already
-        // lengthens the beam also brightens it, floored at 1 (nobody's torch gets dimmer than the
-        // baseline) and capped so a heavily inflated vision option cannot turn it into a floodlight.
+        // Boosted vision (impostor, vision options, a Lighter mid-ability) is a stronger lamp, not only
+        // a longer one; floored at 1 and capped so it never becomes a floodlight.
         float visionBoost = maxRadius > 0.01f ? radius / maxRadius : 1f;
         v.FlashlightPower = Mathf.Clamp(visionBoost, 1f, 2.2f);
 
-        // The beam gutters for the first moment after the change, as if the torch were being
-        // fumbled out of a pocket, then settles.
+        // Are the lights of the map on? The electrical system's level, and night in the wolf's hunt.
+        v.LightLevel = LightLevel();
+        if (NightfallDiag.Active && NightfallDiag.LightOverride >= 0f) v.LightLevel = NightfallDiag.LightOverride;
+        if (NightfallDiag.Active && NightfallDiag.PredatorOverride) v.PredatorVision = true;
+
+        // The torch is fumbled on over the first moment, then settles.
         if (transitionStart > 0f)
         {
             float t = NfMath.Clamp01((Time.time - transitionStart) / TransitionSeconds);
-            v.FlashlightPower *= t * t;
-            v.Ambient *= t;
+            v.Fade = t * t;
         }
 
         NightfallView.View = v;
+    }
+
+    /// 1 with the map's lights on, 0 at night (the wolf's hunt, the howl night) or with the lights
+    /// sabotaged to nothing.
+    private static float LightLevel()
+    {
+        if (NightActive()) return 0f;
+        try
+        {
+            var ship = ShipStatus.Instance;
+            if (ship != null && ship.Systems != null && ship.Systems.ContainsKey(SystemTypes.Electrical))
+            {
+                var sw = ship.Systems[SystemTypes.Electrical].TryCast<SwitchSystem>();
+                if (sw != null) return NfMath.Clamp01(sw.Level);
+            }
+        }
+        catch { }
+        return 1f;
     }
 
     // ================================================================================
@@ -488,7 +457,6 @@ public static class NightfallState
             if (id == lastShipId) return;
             lastShipId = id;
 
-            SceneGeometry.Clear();
             NightfallView.Reset();
             ManualOverride = false;
             wasOn = false;
@@ -496,24 +464,10 @@ public static class NightfallState
             nextActivateTry = 0f;
             roundOver = false;          // a new map is a new round
             if (ship == null) return;
-
-            if (!SceneGeometry.Build()) return;
-
-            /*
-             * A MAP THAT HAS BEEN BUILT BY HAND NEEDS NO PHOTOGRAPH OR SPRITE HARVEST AT ALL, and an
-             * undescribed map needs them even less, since the view cannot come up on one in the
-             * first place (see MapIsDescribed). Both used to answer "what does this surface look
-             * like" by photographing the running game - tens of megabytes held beside a running copy
-             * of Among Us - but that data now lives on disk instead, produced ahead of time by the
-             * separate NightfallSurveyTool plugin, so there is nothing left for the live mod to
-             * capture at all.
-             */
-            var model = SceneGeometry.Current;
-            if (model == null) return;
-            if (!(Core.Scene3D.UseAreas && Core.MapAreaRegistry.AppliesTo(model.MapKey)))
-                NightfallPlugin.Logger?.LogInfo(
-                    $"[Nightfall] '{model.MapKey}' is not a described map - the first-person view "
-                    + "stays off here (see MapIsDescribed).");
+            string key = NfWorld.PackKeyForCurrentMap();
+            NightfallPlugin.Logger?.LogInfo(key != null && Nf2Package.PathFor(key) != null
+                ? $"[Nightfall] map '{ship.name}' uses package '{key}'."
+                : $"[Nightfall] map '{ship.name}' has no package{(key != null ? $" ('{key}.nf2' not in {Nf2Package.Folder})" : "")}.");
         }
         catch (Exception e)
         {
@@ -528,7 +482,6 @@ public static class NightfallState
     {
         public static void Postfix()
         {
-            SceneGeometry.Clear();
             NightfallView.Reset();
             NightfallControls.Reset();
             ManualOverride = false;
@@ -654,18 +607,14 @@ public static class NightfallHandshake
         worlds.Remove(playerId);
     }
 
-    /// Model package per player for the current map (GpuWorld). A map Nightfall has no software
-    /// world for (Airship, Fungle, Unknown's Atlas) only gets the view when EVERYONE has the same
-    /// package: whoever lacked it would keep the top-down overview.
+    /// Package identity per player for the current map. The view only comes up when EVERYONE has
+    /// the same package: whoever lacked it would keep the top-down overview.
     private static readonly Dictionary<byte, string> worlds = new();
 
+    /// "key:sha" of the package this player has for the current map, or empty.
     private static string MyWorld()
     {
-        try
-        {
-            string key = GpuWorld.PackKeyForCurrentMap();
-            return key != null && NightfallPlugin.GpuWorldEnabled?.Value != false && GpuModels.PathFor(key) != null ? key : "";
-        }
+        try { return NightfallPlugin.Enabled?.Value == false ? "" : NfWorld.PackIdentity(); }
         catch { return ""; }
     }
 

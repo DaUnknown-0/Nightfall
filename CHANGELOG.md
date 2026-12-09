@@ -1,4 +1,49 @@
-# Changelog — Nightfall
+# Changelog: Nightfall
+
+## 0.4.1.1 (Testversion, 2026-12-09)
+
+Neuaufbau von Grund auf: Renderer, Paketformat und alle elf Karten sind neu. Der Software-Renderer der
+früheren Versionen und seine von Hand gebauten Welten sind entfernt (`Core\`, `GpuWorld.cs`, `GpuModels.cs`,
+`SceneGeometry.cs`); ihr Stand bleibt unter dem Tag `v0.4.1` erhalten.
+
+### Karten
+- **Elf Karten** haben jetzt ein Kartenpaket: `skeld`, `mira`, `polus`, `airship`, `fungle`, `museum`, `wald`,
+  `park`, `graveyard`, `villa`, `train`. Vorher gab es veröffentlichte Modelle nur für `museum`, `wald` und `park`;
+  alle anderen Karten liefen über die Software-Ansicht aus der Geometrie der Szene.
+- **Jede Karte ist neu gebaut**, per Skript aus dem vermessenen Grundriss: gegliederte Wände, geformte Möbel,
+  Raumschilder, Licht der Lampen in die Farbtexturen gebacken, dazu eine zweite Texturlage für alles, was im
+  Dunkeln leuchtet (Fenster, Bildschirme, Laternen, Feuer). Alle Texturen sind erzeugt; in den Paketen steckt
+  keine Grafik des Spiels.
+- **Grenzen je Paket:** 350.000 Dreiecke, 120 Zeichenaufrufe, 6 Farb- und 4 Abstrahltexturen, 40 MB. Ein Paket
+  darüber wird abgelehnt.
+
+### Pakete
+- **Neues Format `.nf2`** (ZIP mit `meta.json`, `scene.glb`, `height.bin`, `tex\<n>.dds`), ersetzt `.nfm`.
+  Texturen liegen blockkomprimiert vor und gehen ohne Entpacken auf die Grafikkarte.
+- **Download** (`Render\Nf2Fetch.cs`, `Render\Nf2Catalog.g.cs`): Beim Start prüft die Mod jedes Paket gegen
+  Größe und SHA-256 und lädt Fehlendes aus dem Release `v5` von Nightfall-Models nach, nacheinander im
+  Hintergrund und direkt auf die Platte. Zusammen 361 MB. Die drei alten `.nfm`-Pakete im Ordner werden
+  dabei gelöscht.
+- **Handshake** meldet Schlüssel und Anfang der SHA-256 des Pakets. Die Ansicht geht nur an, wenn alle in der
+  Lobby dasselbe Paket haben. Ohne Paket bleibt sie auf der Karte aus; einen zweiten Zeichenweg gibt es nicht mehr.
+
+### Renderer
+- **Eigenes Renderziel** in Bildschirmauflösung über einen CommandBuffer, nur mit Shadern, die das Spiel
+  mitbringt. Die Spielwelt wird nur ausgeblendet und ist beim Abschalten sofort zurück.
+- **Licht als Puffer** in halber Auflösung: Umgebung, Taschenlampe als Kegel aus Kugelschalen mit weichem
+  Rand, Streulicht um den Spieler, Lampen der Karte als Volumen; dazu Tiefennebel und Himmel in Außenräumen.
+- **Fairness unverändert:** Wer zu sehen ist, entscheidet die CPU nach Regeln, die für alle gleich sind
+  (`Render\NfLight.cs`). Die Grafikkarte entscheidet nur die Schärfe.
+- **Bildrate und Speicher:** gemessen auf einer RX 6700 XT bei 1920x1080 ohne VSync, im Freeplay, je Karte zehn Räume in zwei Blickrichtungen. Eingeschwungen 2,1 bis 3,5 ms je Bild auf allen elf Karten (Mittel je Karte 2,3 bis 2,8 ms); 0.4.1 lag auf `skeld` bei 11 bis 25 ms und auf `museum` bei 12,5 bis 43 ms. Der erste Standort nach dem Einschalten ist langsamer (5 bis 10 ms im Mittel), weil dort Shader und Figurenbilder zum ersten Mal entstehen. Spitze des Privatspeichers mit Ansicht je nach Karte 1.364 bis 1.688 MB: `skeld` 1.378 MB gegen 1.686 MB bei 0.4.1, `museum` 1.559 MB gegen 1.672 MB. Ein Paket lädt in 0,7 bis 1,1 s.
+- **Neue Option** `Look / Antialiasing` (1, 2, 4 oder 8, Standard 4). `Look / RenderWidth` und `Look / GpuWorld`
+  werden noch gelesen, haben aber keine Wirkung mehr.
+
+### Bekannte Testpunkte
+- Online-Runde mit mehreren Spielern: Handshake mit `RequireEveryone`, Werwolf-Nacht.
+- Erster Start mit Download aller Pakete bei anderen Spielern.
+- Fahrgeschäfte auf `airship` und `fungle`, bewegte Teile auf `park`.
+- Funktionen (Türen, Lüftung, Licht-Sabotage, Geist, Meeting) sind im Freeplay auf `skeld` geprüft, auf den
+  übrigen Karten nur Laden und Bild.
 
 ## 0.4.0 (Full Release, 2026-10-30)
 
@@ -108,7 +153,7 @@ nirgends, also darf es nicht wie eine Messung aussehen. Dazu drei neue Materiali
   Kiels** in der Mod an; beide waren im Export bisher als „PORT: kein Gegenstück" weggelassen.
   Die Windung wird je Feld so gewählt, dass die Normale vom Schiff wegzeigt, denn dieser Renderer
   beleuchtet über die Normale, und eine verkehrt herum gebaute Haut wird schwarz.
-- `Window` an einer **Diagonalwand** (Brüstung – Glas – Sturz). Der Bug des Cockpits ist eine
+- `Window` an einer **Diagonalwand** (Brüstung, Glas, Sturz). Der Bug des Cockpits ist eine
   Kette von sieben Sehnen, und die Zeichnung zeigt darüber Glas: ohne das Fensterband stand
   dort eine geschlossene Wand, mit der ersten Fassung gar keine.
 - `NoHousing` an der Lampe (ein Lagerfeuer leuchtet selbst; das Gehäuse stand als schwebender

@@ -36,7 +36,6 @@
 
 using System;
 using HarmonyLib;
-using Nightfall.Core;
 using UnityEngine;
 
 namespace Nightfall;

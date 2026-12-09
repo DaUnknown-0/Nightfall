@@ -5,21 +5,17 @@
  * Nightfall - a TRUE first-person view for Among Us.
  *
  * When the Werewolf of "Unknown's Collection" transforms, every living player drops out of the
- * top-down view and into a first-person perspective raycast from the map's own collision geometry:
+ * top-down view and into a first-person perspective of the map as a 3D model (a map package):
  * real walls in real perspective, other players as figures in the room, a flashlight in hand. The
  * werewolf itself gets the other side of it - no torch, a red predator's sight, and its own claws
  * at the bottom of the screen.
  *
  * HOW IT IS PUT TOGETHER
  * ----------------------
- *   Core\            the renderer. No Unity anywhere in it, on purpose: the same files are compiled
- *                    into an offline tool that draws the identical picture into PNGs, which is how
- *                    the look is checked and corrected without launching the game. Feeding that
- *                    offline tool from a running game (the map survey, the map photograph, the
- *                    per-sprite dump) is NightfallSurveyTool now, a separate plugin - none of it is
- *                    something a player needs installed, so none of it ships in this DLL any more.
- *   SceneGeometry    builds the renderer's world from the live scene, once per round.
- *   NightfallView    owns the screen: one full-screen sprite on the world camera, under the HUD.
+ *   Render\          the renderer: reads the map package (.nf2), builds meshes and textures, and
+ *                    draws the scene with command buffers into its own render target (NfRenderer),
+ *                    with the light rules shared by picture and visibility in NfLight.
+ *   NightfallView    owns the screen: the frame's parameters, figures, markers, the hidden world.
  *   NightfallControls turns the head with the mouse and rotates movement into view space.
  *   NightfallState   decides when the world flips, and gates it on the lobby handshake.
  *
@@ -50,7 +46,7 @@ public class NightfallPlugin : BasePlugin
 {
     public const string PluginGuid = "com.tormod.nightfall";
     public const string PluginName = "Nightfall";
-    public const string PluginVersion = "0.4.1";
+    public const string PluginVersion = "0.4.1.1";
     public static readonly System.Version Version = System.Version.Parse(PluginVersion);
 
     public static ManualLogSource Logger { get; private set; }
@@ -67,6 +63,7 @@ public class NightfallPlugin : BasePlugin
     public static ConfigEntry<float> MouseSensitivity { get; private set; }
     public static ConfigEntry<bool> InvertY { get; private set; }
     public static ConfigEntry<bool> GpuWorldEnabled { get; private set; }
+    public static ConfigEntry<int> Antialiasing { get; private set; }
 
     // ---- keys ----
     public static ConfigEntry<bool> ShowKeyOnButton { get; private set; }
@@ -93,13 +90,7 @@ public class NightfallPlugin : BasePlugin
 
         RenderWidth = Config.Bind("Look", "RenderWidth", 854,
             new ConfigDescription(
-                "Internal horizontal resolution. The image is point-magnified to the screen, so "
-                + "lower is chunkier and cheaper. Height follows at 16:9. Measured on Polus over "
-                + "all 89 viewpoints with a full turn at each, worst viewpoint / average: "
-                + "640x360 = 12,1 / 8,4 ms, 854x480 = 18,7 / 13,9 ms, 960x540 = 24,8 / 16,5 ms. "
-                + "854 is the default because the step from 640 is the last one whose average "
-                + "still leaves the game its own share of a sixty-hertz frame. Drop to 640 if the "
-                + "machine is tight; 960 is for looking at the map rather than playing on it.",
+                "Kept for old config files; the picture is always drawn at screen resolution.",
                 new AcceptableValueRange<int>(160, 1280)));
         // New key (audit 2026-10-04): the old "FieldOfView" was described as horizontal but fed the
         // projection as the VERTICAL angle (75 there was about 107 across on 16:9), and above about
@@ -129,11 +120,11 @@ public class NightfallPlugin : BasePlugin
         InvertY = Config.Bind("Look", "InvertY", false,
             "Mouse up looks down, as in flight controls.");
         GpuWorldEnabled = Config.Bind("Look", "GpuWorld", true,
-            "Draw the map's 3D model on the graphics card when a model package for the map is in "
-            + "BepInEx/nightfall-models (Unknown's Atlas maps are downloaded automatically). Sharper "
-            + "picture at screen resolution; light, fog and who can be seen follow exactly the same "
-            + "rules as the software view, so nobody sees further or brighter with a better machine. "
-            + "Off: always the software view (RenderWidth applies).");
+            "Kept for old config files; the view always draws the map package on the graphics card.");
+        Antialiasing = Config.Bind("Look", "Antialiasing", 4,
+            new ConfigDescription("Edge smoothing of the first-person picture (1 = off, 2, 4 or 8 samples). "
+                + "Only the sharpness changes: light, fog and who can be seen are the same for everyone.",
+                new AcceptableValueList<int>(1, 2, 4, 8)));
 
         var enabledEntry = Config.Bind("General", "Enabled", true,
             "Whether this mod is loaded at all. Kept separate from the feature-level `Nightfall.Enabled` "
