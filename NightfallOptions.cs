@@ -178,6 +178,7 @@ public static class NightfallOptions
                 if (ps[i].Name == "isHeader") args[i] = true;
 
             option = create.Invoke(null, args);
+            HostOptionGate.Add(option);
             fSelection = customOption.GetField("selection",
                 BindingFlags.Public | BindingFlags.Instance);
 

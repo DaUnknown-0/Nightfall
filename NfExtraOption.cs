@@ -80,6 +80,7 @@ internal sealed class NfExtraOption
                 args[i] = ps[i].HasDefaultValue ? ps[i].DefaultValue
                     : (ps[i].ParameterType.IsValueType ? Activator.CreateInstance(ps[i].ParameterType) : null);
             option = create.Invoke(null, args);
+            HostOptionGate.Add(option);
             fSelection = customOption.GetField("selection", BindingFlags.Public | BindingFlags.Instance);
             try
             {
