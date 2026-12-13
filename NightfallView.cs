@@ -122,6 +122,7 @@ public static class NightfallView
         lastBodyScan = -99f;
         AvatarCapture.Clear();
         WorldRelay.Clear();
+        NfEyeGuard.Reset();
         bool had = NfWorld.Ready;
         NfWorld.Reset();
         // the frame and light targets are screen-sized: given back with the map, made again on demand
@@ -252,6 +253,7 @@ public static class NightfallView
                 ? want
                 : Mathf.Lerp(eyeSmooth, want, 1f - Mathf.Exp(-12f * dt));
             View.EyeHeight = eyeSmooth;
+            View.EyePosition = NfEyeGuard.Resolve(View.Position);
             bool moving = (View.Position - lastEyePos).sqrMagnitude > 1e-6f;
             lastEyePos = View.Position;
 

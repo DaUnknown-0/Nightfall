@@ -16,6 +16,13 @@
  *             lamps in the dark (no timing); then a tour of up to twelve rooms of the package, dark, and
  *             four of them lit (any map, outdoor rooms first).
  *   all       all of the above.
+ *   hotfix    before/after pictures of three fixes in one run, the old behaviour switched on per view:
+ *             the decontamination doors closed (coupling of the game's own doors), the camera pressed
+ *             against walls in three places (eye guard), a figure in the same room (line test without
+ *             triggers). Not part of "all".
+ *   duo       for a real online round with two or more clients: the two players with the lowest ids stand
+ *             a little apart in one room and look at each other; every 2.5 s a picture, alternately with
+ *             the old line test (triggers hit) and the new one, and a line with what was drawn.
  *   idle      never switches the view on, only logs the memory over the time a "gpu" run takes.
  *
  * Every mode except idle ends with the unload test: the view is switched off and the package dropped
@@ -36,10 +43,11 @@ namespace Nightfall;
 internal static class NightfallDiag
 {
     private static readonly string Mode = (Environment.GetEnvironmentVariable("NIGHTFALL_DIAG") ?? "").Trim().ToLowerInvariant();
-    private static readonly bool On = Mode == "gpu" || Mode == "features" || Mode == "all" || Mode == "bilder" || Mode == "idle";
+    private static readonly bool On = Mode == "gpu" || Mode == "features" || Mode == "all" || Mode == "bilder" || Mode == "idle" || Mode == "hotfix" || Mode == "duo";
     private static bool WantGpu => Mode == "gpu" || Mode == "all";
     private static bool WantFeatures => Mode == "features" || Mode == "all";
     private static bool WantPictures => Mode == "bilder" || Mode == "all";
+    private static bool WantHotfix => Mode == "hotfix";
     /// "idle": the view is never switched on; the run only waits as long as a "gpu" run takes and logs the
     /// memory, so the game without the view can be compared with the same timeline.
     private static bool Idle => Mode == "idle";
@@ -83,6 +91,7 @@ internal static class NightfallDiag
     public static void Tick()
     {
         if (!On || step == Step.Done) return;
+        if (Mode == "duo") { DuoTick(); return; }
         try
         {
             var me = PlayerControl.LocalPlayer;
@@ -209,6 +218,382 @@ internal static class NightfallDiag
 
         if (WantFeatures) AddFeatureScenes(me, rooms);
         if (WantPictures) { AddPictureScenes(me, rooms); AddTourScenes(); }
+        if (WantHotfix) AddHotfixScenes(me, rooms);
+    }
+
+    // ------------------------------------------------------------------ online check with two clients
+    private static IntPtr duoShip;
+    private static Vector2? duoA, duoB;
+    private static int duoShots, duoStage;
+    private static float duoAt;
+
+    private static float duoWhyAt;
+    private static void DuoWhy(string why)
+    {
+        if (Time.realtimeSinceStartup < duoWhyAt) return;
+        duoWhyAt = Time.realtimeSinceStartup + 3f;
+        Log("duo waiting: " + why);
+    }
+
+    private static float now0() => Time.realtimeSinceStartup;
+
+    private static void DuoTick()
+    {
+        try
+        {
+            var me = PlayerControl.LocalPlayer;
+            var ship = ShipStatus.Instance;
+            if (me == null || ship == null) return;
+            NightfallState.ManualOverride = true;
+            LightOverride = -1f;
+            if (ship.Pointer != duoShip)
+            {
+                duoShip = ship.Pointer;
+                duoA = duoB = null;
+                duoShots = 0;
+                duoStage = 0;
+                duoAt = Time.realtimeSinceStartup + 4f;
+                Log($"duo: ship found ({ship.name}), waiting for the view");
+            }
+            if (MeetingHud.Instance != null || ExileController.Instance != null) return;
+            if (now0() < duoAt) return;
+            // the intro covers the screen: a screenshot then shows the role card, not the view
+            // (IntroCutscene.Instance is not reliable, look for the object)
+            if (IntroCutscene.Instance != null || UnityEngine.Object.FindObjectOfType<IntroCutscene>() != null)
+            {
+                DuoWhy("intro still on screen");
+                duoAt = now0() + 0.5f;
+                return;
+            }
+            if (!NightfallView.IsActive || !NfWorld.Visible || me.Data == null || me.Data.IsDead)
+            {
+                DuoWhy($"view {NightfallView.IsActive}, world {NfWorld.Visible}, dead {me.Data?.IsDead}");
+                return;
+            }
+            if (duoShots >= 8) return;
+            float now = Time.realtimeSinceStartup;
+            if (now < duoAt) return;
+            if (duoA == null) { DuoSpots(); if (duoA == null) { duoShots = 99; return; } }
+
+            var alive = new List<PlayerControl>();
+            foreach (var p in PlayerControl.AllPlayerControls)
+                if (p != null && p.Data != null && !p.Data.Disconnected && !p.Data.IsDead) alive.Add(p);
+            alive.Sort((a, b) => a.PlayerId.CompareTo(b.PlayerId));
+            int rank = alive.FindIndex(p => p.PlayerId == me.PlayerId);
+            if (alive.Count < 2 || rank < 0 || rank > 1) { DuoWhy($"{alive.Count} alive, my rank {rank}"); duoAt = now + 2f; return; }
+            var other = alive[1 - rank];
+            var target = rank == 0 ? duoA.Value : duoB.Value;
+            var mine = me.GetTruePosition();
+            if ((mine - target).sqrMagnitude > 0.09f)
+            {
+                // the spots are true positions (feet); the transform sits above them by the collider offset
+                var at = target + ((Vector2)me.transform.position - mine);
+                DuoWhy($"moving to ({target.x:F2}, {target.y:F2}), at ({mine.x:F2}, {mine.y:F2})");
+                // RpcSnapTo: the other client has to see the jump too (SnapTo alone moves only the local copy)
+                try { me.NetTransform.RpcSnapTo(at); } catch { me.transform.position = new Vector3(at.x, at.y, me.transform.position.z); }
+                duoAt = now + 1.2f;
+                return;
+            }
+            var otherTarget = rank == 0 ? duoB.Value : duoA.Value;
+            if (Vector2.Distance(other.GetTruePosition(), otherTarget) > 0.4f)
+            {
+                var o = other.GetTruePosition();
+                DuoWhy($"waiting for player {other.PlayerId} at ({o.x:F2}, {o.y:F2}) to reach ({otherTarget.x:F2}, {otherTarget.y:F2})");
+                duoAt = now + 0.5f;
+                return;
+            }
+            var op = other.GetTruePosition();
+            NightfallControls.DiagLook(MathF.Atan2(op.y - mine.y, op.x - mine.x));
+            bool old = duoShots % 2 == 0;
+            if (duoStage == 0)
+            {
+                NfLight.DiagHitTriggers = old;
+                duoStage = 1;
+                duoAt = now + 0.6f;
+                return;
+            }
+            int persons = 0;
+            foreach (var f in NightfallView.Figures) if (f.IsPerson && Vector2.Distance(f.Position, op) < 0.6f) persons++;
+            NfLight.DiagHitTriggers = true;
+            bool blockedOld = NfLight.Blocked(mine, op);
+            NfLight.DiagHitTriggers = false;
+            bool blockedNew = NfLight.Blocked(mine, op);
+            NfLight.DiagHitTriggers = old;
+            Log($"duo shot {duoShots} ({(old ? "old line test, triggers hit" : "new line test")}): me {me.PlayerId} at ({mine.x:F2}, {mine.y:F2}), "
+                + $"other {other.PlayerId} at ({op.x:F2}, {op.y:F2}), {Vector2.Distance(mine, op):F2} apart, figure of the other drawn: {(persons > 0 ? "YES" : "NO")}, "
+                + $"line with triggers {(blockedOld ? "blocked" : "free")}, without {(blockedNew ? "blocked" : "free")}, "
+                + $"light {NightfallView.View.LightLevel:F2}, range {NightfallView.View.PersonRange:F2}");
+            try
+            {
+                Directory.CreateDirectory(Folder);
+                string key = NfWorld.Pack?.Key ?? "nomap";
+                ScreenCapture.CaptureScreenshot(Path.Combine(Folder, $"duo_{key}_p{me.PlayerId}_{duoShots:00}_{(old ? "old" : "new")}.png"));
+            }
+            catch (Exception e) { Log("duo screenshot failed: " + e.Message); }
+            duoShots++;
+            duoStage = 0;
+            duoAt = now + 0.8f;
+            if (duoShots >= 8)
+            {
+                NfLight.DiagHitTriggers = false;
+                // the decontamination doors as this client sees them (game state and model), untouched
+                foreach (var d in NfWorld.Doors)
+                {
+                    if (d.Game == null) continue;
+                    string n = "";
+                    try { n = d.Game.name + "/" + (d.Game.transform.parent != null ? d.Game.transform.parent.name : ""); } catch { }
+                    if (!n.Contains("Decon") && d.Listed) continue;
+                    Log($"duo door {d.Meta.Node} ({n}, {(d.Fallback ? "stand-in" : "package")}, listed {d.Listed}): game open={NfWorld.DoorOpen(d)}, model open={d.Open:F2}, "
+                        + $"host {AmongUsClient.Instance != null && AmongUsClient.Instance.AmHost}");
+                }
+                Log("duo done");
+            }
+        }
+        catch (Exception e) { Log("duo failed: " + e.Message); duoAt = Time.realtimeSinceStartup + 3f; }
+    }
+
+    /// Two spots in the same room, 1.6 to 2.0 apart with a free line between: the same on every client
+    /// (the room list of the game and the colliders are the same everywhere).
+    private static void DuoSpots()
+    {
+        try
+        {
+            foreach (var room in ShipStatus.Instance.AllRooms)
+            {
+                if (room == null || room.roomArea == null) continue;
+                var c = FreeSpot((Vector2)room.roomArea.bounds.center);
+                if (!Free(c) || Solid(c, 0.5f) != null) continue;
+                foreach (var off in new[] { new Vector2(1.8f, 0f), new Vector2(-1.8f, 0f), new Vector2(0f, 1.8f), new Vector2(0f, -1.8f), new Vector2(1.6f, 0f), new Vector2(-1.6f, 0f) })
+                {
+                    var b = c + off;
+                    if (!Free(b) || Solid(b, 0.5f) != null) continue;
+                    NfLight.DiagHitTriggers = false;
+                    if (NfLight.Blocked(c, b)) continue;
+                    duoA = c; duoB = b;
+                    Log($"duo: spots in {room.RoomId}: ({c.x:F2}, {c.y:F2}) and ({b.x:F2}, {b.y:F2})");
+                    return;
+                }
+            }
+            Log("duo: no pair of spots found");
+        }
+        catch (Exception e) { Log("duo spots failed: " + e.Message); }
+    }
+
+    // ------------------------------------------------------------------ hotfix checks (before/after)
+    private static void OldBehaviour(bool old)
+    {
+        NfWorld.DiagOldDoors = old;
+        NfEyeGuard.DiagOff = old;
+        NfLight.DiagHitTriggers = old;
+    }
+
+    private static void AddHotfixScenes(PlayerControl me, List<(Vector2 c, string name)> rooms)
+    {
+        // ---- the doors the game moves itself (decontamination), closed
+        var trueOff = (Vector2)me.transform.position - me.GetTruePosition();
+        int doors = 0;
+        foreach (var d in NfWorld.Doors)
+        {
+            if (doors >= 4) break;
+            if (d.Game == null) continue;
+            bool decon = false;
+            try { decon = d.Game.name.Contains("Decon") || d.Game.transform.parent != null && d.Game.transform.parent.name.Contains("Decon"); } catch { }
+            if (d.Listed && !decon) continue;
+            var g = (Vector2)d.Game.transform.position;
+            Vector2 size = Vector2.one;
+            try
+            {
+                Collider2D sc = d.Solid;
+                if (sc == null)
+                    foreach (var bc in d.Game.GetComponentsInChildren<BoxCollider2D>(true))
+                        if (bc != null && !bc.isTrigger) { sc = bc; break; }
+                if (sc != null) { size = sc.bounds.size; g = sc.bounds.center; }
+            }
+            catch { }
+            var across = size.x > size.y ? new Vector2(0f, 1f) : new Vector2(1f, 0f);
+            Vector2? stand = null;
+            foreach (float k in new[] { 1.6f, -1.6f, 1.2f, -1.2f, 2.0f, -2.0f })
+            {
+                var c = g + across * k;
+                if (Free(c)) { stand = c; break; }
+            }
+            if (stand == null) { Log($"hotfix door {d.Meta.Node}: no free spot in front"); continue; }
+            Vector2? back = null;
+            foreach (float k in new[] { 1.6f, 1.2f, 2.0f })
+            {
+                var c = g - (stand.Value - g).normalized * k;
+                if (Free(c)) { back = c; break; }
+            }
+            Log($"hotfix door {d.Meta.Node} of '{d.Game.name}' (listed {d.Listed}, decon {decon}): collider centre ({g.x:F2}, {g.y:F2}) size ({size.x:F2}, {size.y:F2}), "
+                + $"package game point ({d.Meta.Game.x:F2}, {d.Meta.Game.y:F2}), slide {d.Meta.Slide}, stand-in {d.Fallback}");
+            var dd = d;
+            int n = doors++;
+            var shots = new List<(string tag, Vector2 at, bool old)> { ("idle", stand.Value, true), ("old", stand.Value, true), ("new", stand.Value, false) };
+            if (back != null) shots.Add(("new_back", back.Value, false));
+            foreach (var (tag, at, old) in shots)
+            {
+                bool o = old;
+                float heading = MathF.Atan2(g.y - at.y, g.x - at.x);
+                scenes.Add(new Scene
+                {
+                    Name = $"door{n}_{tag}", Pos = at + trueOff, Heading = heading, Light = 1f, Settle = 1.6f, Window = 0.3f,
+                    // "idle": the door as the game keeps it with nobody at the console, untouched (old behaviour)
+                    Enter = tag == "idle" ? () => OldBehaviour(true)
+                        : () => { OldBehaviour(o); try { dd.Game.SetDoorway(false); } catch (Exception e) { Log("SetDoorway failed: " + e.Message); } },
+                    Leave = () => OldBehaviour(false),
+                    Check = () => $"door {dd.Meta.Node} ({(dd.Fallback ? "stand-in" : "package")}) of '{dd.Game.name}' ({(dd.Openable != null ? "openable" : "manual")}): game open={NfWorld.DoorOpen(dd)}, model open={dd.Open:F2} (0 = shut); "
+                        + $"player ({PlayerControl.LocalPlayer.GetTruePosition().x:F2}, {PlayerControl.LocalPlayer.GetTruePosition().y:F2}), "
+                        + $"eye ({NightfallView.View.EyePosition.x:F2}, {NightfallView.View.EyePosition.y:F2}), push {NfEyeGuard.LastPush:F3}",
+                });
+            }
+        }
+        if (doors == 0) Log("hotfix: no decontamination door on this map");
+
+        // ---- the camera against walls: the spots of a file (NIGHTFALL_HOTFIX_SPOTS, lines "map x y heading", the
+        // player's true position, found offline where the old eye cut into the package), else three walls of rooms
+        var spots = new List<(Vector2 at, Vector2 n, string room)>();
+        try
+        {
+            var file = Environment.GetEnvironmentVariable("NIGHTFALL_HOTFIX_SPOTS");
+            var key = NfWorld.Pack?.Key;
+            if (!string.IsNullOrEmpty(file) && System.IO.File.Exists(file) && key != null)
+                foreach (var line in System.IO.File.ReadAllLines(file))
+                {
+                    var t = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (t.Length < 4 || t[0] != key) continue;
+                    var ci = System.Globalization.CultureInfo.InvariantCulture;
+                    float x = float.Parse(t[1], ci), y = float.Parse(t[2], ci), hd = float.Parse(t[3], ci);
+                    spots.Add((new Vector2(x, y) + trueOff, -new Vector2(MathF.Cos(hd), MathF.Sin(hd)), $"spot{spots.Count}"));
+                }
+        }
+        catch (Exception e) { Log("hotfix: spot file unreadable: " + e.Message); }
+        if (spots.Count > 0) Log($"hotfix: {spots.Count} wall spots from the spot file");
+        foreach (var (c, name) in rooms)
+        {
+            if (spots.Count >= 3) break;
+            var w = WallSpot(c);
+            if (w == null) continue;
+            bool near = false;
+            foreach (var sp in spots) if ((sp.at - w.Value.at).sqrMagnitude < 9f) near = true;
+            if (!near) spots.Add((w.Value.at, w.Value.n, name));
+        }
+        int si = 0;
+        foreach (var (at, nrm, room) in spots)
+        {
+            float into = MathF.Atan2(-nrm.y, -nrm.x);
+            int k = si++;
+            foreach (var (tag, h) in new[] { ("face", into), ("graze", into + 1.15f) })
+                foreach (bool old in new[] { true, false })
+                {
+                    bool o = old;
+                    var a = at;
+                    scenes.Add(new Scene
+                    {
+                        Name = $"wall{k}_{room}_{tag}_{(o ? "old" : "new")}", Pos = at, Heading = h, Light = 1f, Settle = 1.0f, Window = 0.3f,
+                        Enter = () => OldBehaviour(o),
+                        Leave = () => OldBehaviour(false),
+                        Check = () =>
+                        {
+                            var p = PlayerControl.LocalPlayer.GetTruePosition();
+                            var eye = NightfallView.View.EyePosition;
+                            var fld = NfWorld.Pack?.EyeField;
+                            string fd = fld != null ? $"model {fld.Sample(p.x, p.y):F3} from the player, {fld.Sample(eye.x, eye.y):F3} from the eye" : "no eye field";
+                            return $"stand ({a.x:F2}, {a.y:F2}), player ({p.x:F2}, {p.y:F2}), eye ({eye.x:F2}, {eye.y:F2}), push {NfEyeGuard.LastPush:F3}, "
+                                + $"nearest collider {Nearest(p):F3} from the player; {fd}";
+                        },
+                    });
+                }
+        }
+
+        // ---- a figure in the same room
+        PlayerControl dummy = null;
+        foreach (var p in PlayerControl.AllPlayerControls)
+            if (p != null && p.PlayerId != me.PlayerId && p.Data != null && !p.Data.IsDead) { dummy = p; break; }
+        if (dummy != null)
+        {
+            (Vector2 c, Vector2 at)? pick = null;
+            foreach (var (c, _) in rooms)
+            {
+                foreach (var off in new[] { new Vector2(0f, 1.8f), new Vector2(1.8f, 0f), new Vector2(-1.8f, 0f), new Vector2(0f, -1.8f) })
+                {
+                    var at = c + off;
+                    if (!Free(at)) continue;
+                    NfLight.DiagHitTriggers = false;
+                    if (NfLight.Blocked(c, at)) continue;
+                    pick = (c, at);
+                    break;
+                }
+                if (pick != null) break;
+            }
+            if (pick != null)
+            {
+                var du = dummy;
+                var (c, at) = pick.Value;
+                float h = MathF.Atan2(at.y - c.y, at.x - c.x);
+                foreach (bool old in new[] { true, false })
+                {
+                    bool o = old;
+                    scenes.Add(new Scene
+                    {
+                        Name = $"figure_{(o ? "old" : "new")}", Pos = c, Heading = h, Light = 1f, Settle = 2.5f, Window = 0.3f,
+                        Enter = () =>
+                        {
+                            OldBehaviour(o);
+                            try { du.NetTransform.SnapTo(at); } catch { du.transform.position = new Vector3(at.x, at.y, du.transform.position.z); }
+                        },
+                        Leave = () => OldBehaviour(false),
+                        Check = () =>
+                        {
+                            int persons = 0;
+                            foreach (var f in NightfallView.Figures) if (f.IsPerson) persons++;
+                            var dp = du.GetTruePosition();
+                            return $"figure at ({dp.x:F2}, {dp.y:F2}), {Vector2.Distance(dp, c):F2} away, persons drawn {persons}, "
+                                + $"line {(NfLight.Blocked(c, dp) ? "blocked" : "free")} (triggers {(NfLight.DiagHitTriggers ? "hit" : "ignored")})";
+                        },
+                    });
+                }
+            }
+            else Log("hotfix: no spot for the figure");
+        }
+        Log($"hotfix: {doors} doors, {spots.Count} wall spots, figure {(dummy != null ? "yes" : "no dummy")}");
+    }
+
+    /// A spot where the player stands pressed against a wall seen from the room stand point c: the nearest
+    /// solid wall or object hit by eight rays, the player's collider radius (0.2234) plus a hair off it.
+    private static (Vector2 at, Vector2 n)? WallSpot(Vector2 c)
+    {
+        const int Mask = (1 << 9) | (1 << 11);
+        (Vector2 at, Vector2 n)? best = null;
+        float bestD = float.MaxValue;
+        for (int k = 0; k < 8; k++)
+        {
+            float a = k * MathF.PI / 4f + 0.2f;
+            var dir = new Vector2(MathF.Cos(a), MathF.Sin(a));
+            try
+            {
+                foreach (var hit in Physics2D.RaycastAll(c, dir, 6f, Mask))
+                {
+                    if (hit.collider == null || hit.collider.isTrigger || hit.distance < 0.3f) continue;
+                    var at = hit.point + hit.normal * 0.235f;
+                    if (hit.distance < bestD && Solid(at, 0.21f) == null && NfWorld.GroundAt(at.x, at.y) != null)
+                    {
+                        bestD = hit.distance;
+                        best = (at, hit.normal);
+                    }
+                    break;
+                }
+            }
+            catch { }
+        }
+        return best;
+    }
+
+    /// Distance from p to the nearest solid collider of the walls and objects (9 to 12), up to 1.
+    private static float Nearest(Vector2 p)
+    {
+        for (float r = 0.02f; r <= 1f; r += 0.02f)
+            if (Solid(p, r) != null) return r;
+        return 1f;
     }
 
     // ------------------------------------------------------------------ the tour (any map)
@@ -518,13 +903,13 @@ internal static class NightfallDiag
             {
                 Name = "feat_door_closed", Pos = stand, Heading = heading, Light = 1f, Settle = 1.5f,
                 Enter = () => dd.Game.SetDoorway(false),
-                Check = () => $"game door open={dd.Game.IsOpen}, model open={dd.Open:F2} (want 0), door {dd.Meta.Node}",
+                Check = () => $"game door open={NfWorld.DoorOpen(dd)}, model open={dd.Open:F2} (want 0), door {dd.Meta.Node}",
             });
             scenes.Add(new Scene
             {
                 Name = "feat_door_open", Pos = stand, Heading = heading, Light = 1f, Settle = 1.5f,
                 Enter = () => dd.Game.SetDoorway(true),
-                Check = () => $"game door open={dd.Game.IsOpen}, model open={dd.Open:F2} (want 1)",
+                Check = () => $"game door open={NfWorld.DoorOpen(dd)}, model open={dd.Open:F2} (want 1)",
             });
         }
         else scenes.Add(new Scene { Name = "feat_door_none", Pos = home.c, Check = () => $"no package door coupled to a game door ({NfWorld.Doors.Count} in package)" });

@@ -39,7 +39,8 @@ public static class NfMath
 /// NightfallState.BuildView; nothing in here survives into the next frame.
 public struct ViewParams
 {
-    public Vector2 Position;        // game position of the eye
+    public Vector2 Position;        // game position of the player (rules: distance, line of sight)
+    public Vector2 EyePosition;     // where the camera stands: Position kept clear of walls (NfEyeGuard)
     public float EyeHeight;         // absolute height of the eye
     public float Heading;           // radians, counter-clockwise from +x
     public float Pitch;             // radians, positive up

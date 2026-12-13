@@ -90,6 +90,7 @@ internal sealed class MetaRoom
 {
     public string Name = "";
     public bool Indoor = true;
+    public float Ceiling = float.NaN;            // rooms[].ceiling (MapForge), NaN if not given
     public Vector2[] Poly = Array.Empty<Vector2>();
 }
 
@@ -114,6 +115,8 @@ internal sealed class PackData
     public readonly List<ImgData> Images = new();
     public int Triangles;
     public double LoadMs;
+    /// Distance to the model at eye height, for keeping the camera out of walls (NfEyeGuard).
+    public NfEyeField EyeField;
 }
 
 internal static class Nf2Package
@@ -197,6 +200,7 @@ internal static class Nf2Package
         }
         var glbBytes = Read("scene.glb") ?? throw new InvalidDataException("scene.glb missing");
         Gltf.Parse(pack, glbBytes, i => Read($"tex/{i}.dds"));
+        pack.EyeField = NfEyeField.Build(pack);
         pack.LoadMs = (DateTime.UtcNow - t0).TotalMilliseconds;
         return pack;
     }
@@ -257,6 +261,7 @@ internal static class Nf2Package
                 var mr = new MetaRoom();
                 if (e.TryGetProperty("name", out var n)) mr.Name = n.GetString() ?? "";
                 if (e.TryGetProperty("indoor", out var ind) && (ind.ValueKind == JsonValueKind.False)) mr.Indoor = false;
+                if (e.TryGetProperty("ceiling", out var ce) && ce.ValueKind == JsonValueKind.Number) mr.Ceiling = ce.GetSingle();
                 if (e.TryGetProperty("poly", out var poly) && poly.ValueKind == JsonValueKind.Array)
                 {
                     var pts = new List<Vector2>();

@@ -48,7 +48,13 @@ internal sealed class NfLamp
 internal sealed class GpuDoor
 {
     public MetaDoor Meta;
-    public OpenableDoor Game;
+    /// The game's door this blade follows: a door of ShipStatus.AllDoors (OpenableDoor, sabotage doors)
+    /// or a door the game moves itself (ManualDoor: the decontamination doors), or null.
+    public SomeKindaDoor Game;
+    public OpenableDoor Openable;   // Game as OpenableDoor (has IsOpen), or null
+    public Collider2D Solid;        // the blocking collider of a ManualDoor: enabled = closed
+    public bool Fallback;           // a stand-in blade made by the renderer, not part of the package
+    public bool Listed;             // Game is in ShipStatus.AllDoors (the only doors the old version followed)
     public float Open = 1f;
 }
 
@@ -206,7 +212,8 @@ internal static class NfWorld
             }
             for (int i = 0; i < p.Doors.Count; i++) Doors.Add(new GpuDoor { Meta = p.Doors[i] });
             BuildLamps(p);
-            CoupleDoors();
+            var gameDoors = GameDoors();
+            CoupleDoors(gameDoors);
             foreach (var d in p.Prims)
             {
                 var mesh = new Mesh { name = "nf_" + d.Node };
@@ -249,6 +256,7 @@ internal static class NfWorld
                 d.Pos = null; d.Nrm = null; d.Uv = null; d.Col = null; d.Idx = null;
                 Prims.Add(gp);
             }
+            FallbackDoors(p, gameDoors);
             foreach (var img in p.Images) { img.Data = null; img.Encoded = null; }
             Pack = p;
             Ready = true;
@@ -265,7 +273,8 @@ internal static class NfWorld
                 $"[Nightfall] package '{p.Key}' ready: {p.Triangles} triangles, {Prims.Count} primitives, {textures.Count} textures "
                 + $"({CompressedTextures} compressed, {UncompressedTextures} not, {TextureBytes / 1048576} MB on the card), "
                 + $"{p.Lights.Count} lights, {Doors.Count} doors; read {p.LoadMs:0} ms, built {(DateTime.UtcNow - t0).TotalMilliseconds:0} ms; "
-                + $"managed heap {GC.GetTotalMemory(false) / 1048576} MB.");
+                + $"managed heap {GC.GetTotalMemory(false) / 1048576} MB; "
+                + (p.EyeField != null ? $"eye field {p.EyeField.W}x{p.EyeField.H}, {p.EyeField.Taken} cells taken, {p.EyeField.BuildMs:0} ms." : "no eye field."));
         }
         catch (Exception e)
         {
@@ -398,13 +407,47 @@ internal static class NfWorld
         return px * bpp / 8 * (t.mipmapCount > 1 ? 4 : 3) / 3;
     }
 
+    /// Every door of the game on this map: the doors of ShipStatus.AllDoors (sabotage doors) and the doors
+    /// the game moves itself, which are not in that list (ManualDoor: the decontamination doors of the
+    /// mira and polus maps). Missing those left the decontamination blades of the packages uncoupled, and an
+    /// uncoupled blade stands open, i.e. it was never seen.
+    private static List<SomeKindaDoor> GameDoors()
+    {
+        var list = new List<SomeKindaDoor>();
+        var seen = new HashSet<IntPtr>();
+        listed.Clear();
+        void Add(SomeKindaDoor d)
+        {
+            if (d != null && seen.Add(d.Pointer)) list.Add(d);
+        }
+        var ship = ShipStatus.Instance;
+        if (ship == null) return list;
+        try { foreach (var g in ship.AllDoors) { Add(g); if (g != null) listed.Add(g.Pointer); } }
+        catch (Exception e) { NightfallPlugin.Logger?.LogWarning($"[Nightfall] door list failed: {e.Message}"); }
+        try
+        {
+            foreach (var kv in ship.Systems)
+            {
+                DeconSystem ds = null;
+                try { ds = kv.Value?.TryCast<DeconSystem>(); } catch { }
+                if (ds == null) continue;
+                Add(ds.UpperDoor);
+                Add(ds.LowerDoor);
+            }
+        }
+        catch (Exception e) { NightfallPlugin.Logger?.LogWarning($"[Nightfall] decontamination doors not found: {e.Message}"); }
+        try { foreach (var d in ship.GetComponentsInChildren<SomeKindaDoor>(true)) Add(d); }
+        catch { }
+        return list;
+    }
+
+    private static readonly HashSet<IntPtr> listed = new();
+
     /// Ties each door of the package to the nearest door of the game (within two units).
-    private static void CoupleDoors()
+    private static void CoupleDoors(List<SomeKindaDoor> all)
     {
         try
         {
-            var all = ShipStatus.Instance != null ? ShipStatus.Instance.AllDoors : null;
-            if (all == null) return;
             foreach (var d in Doors)
             {
                 float best = 2f;
@@ -413,11 +456,160 @@ internal static class NfWorld
                     if (g == null) continue;
                     var gp = g.transform.position;
                     float dist = Vector2.Distance(new Vector2(gp.x, gp.y), d.Meta.Game);
-                    if (dist < best) { best = dist; d.Game = g; }
+                    if (dist < best) { best = dist; Attach(d, g); }
                 }
             }
         }
         catch (Exception e) { NightfallPlugin.Logger?.LogWarning($"[Nightfall] door coupling failed: {e.Message}"); }
+    }
+
+    private static void Attach(GpuDoor d, SomeKindaDoor g)
+    {
+        d.Game = g;
+        d.Listed = listed.Contains(g.Pointer);
+        d.Openable = null;
+        d.Solid = null;
+        try { d.Openable = g.TryCast<OpenableDoor>(); } catch { }
+        if (d.Openable == null) d.Solid = SolidOf(g);
+    }
+
+    /// The collider that blocks the way while the door is shut.
+    private static Collider2D SolidOf(SomeKindaDoor g)
+    {
+        try
+        {
+            var m = g.TryCast<ManualDoor>();
+            if (m != null && m.myCollider != null) return m.myCollider;
+        }
+        catch { }
+        try
+        {
+            foreach (var c in g.GetComponentsInChildren<BoxCollider2D>(true))
+                if (c != null && !c.isTrigger) return c;
+        }
+        catch { }
+        return null;
+    }
+
+    /// Is the game's door open right now? Doors without a known state count as open (the old behaviour).
+    public static bool DoorOpen(GpuDoor d)
+    {
+        if (d.Game == null) return true;
+        if (DiagOldDoors && !d.Listed) return true;
+        if (d.Openable != null) return d.Openable.IsOpen;
+        if (d.Solid != null) return !d.Solid.enabled;
+        return true;
+    }
+
+    /// Autotest only: behave as before the fix (only doors of AllDoors follow the game, all others and the
+    /// stand-in blades stay open), for pictures of the old state.
+    internal static bool DiagOldDoors;
+
+    /// A game door that no blade of the package follows (the mira package has none at its
+    /// decontamination) gets a plain stand-in blade: the size of the door's blocking collider, from the
+    /// floor to the ceiling of its room, sinking into the floor when the door opens. Picture only.
+    private static void FallbackDoors(PackData p, List<SomeKindaDoor> all)
+    {
+        int made = 0;
+        try
+        {
+            foreach (var g in all)
+            {
+                if (g == null) continue;
+                bool taken = false;
+                var gp = (Vector2)g.transform.position;
+                foreach (var d in Doors)
+                    if ((d.Game != null && d.Game.Pointer == g.Pointer) || Vector2.Distance(d.Meta.Game, gp) < 2.5f) { taken = true; break; }
+                if (taken) continue;
+                var col = SolidOf(g);
+                if (col == null) continue;
+                var b = col.bounds;
+                var c = (Vector2)b.center;
+                float sx = b.size.x, sy = b.size.y;
+                if (sx < 0.05f || sy < 0.05f || Mathf.Max(sx, sy) > 4f) continue;
+                bool alongX = sx >= sy;
+                float len = alongX ? sx : sy;
+                float thick = Mathf.Clamp(Mathf.Min(sx, sy) * 0.35f, 0.08f, 0.2f);
+                float floor = GroundAtPack(p, c.x, c.y) ?? 0f;
+                float top = CeilingAt(p, c, alongX);
+                var gd = new GpuDoor
+                {
+                    Meta = new MetaDoor { Node = "door_fallback_" + made, Game = gp, Slide = new Vector3(0f, -(top + 0.05f), 0f) },
+                    Fallback = true,
+                };
+                Attach(gd, g);
+                Doors.Add(gd);
+                var mesh = DoorMesh(c, alongX, len, thick, floor, floor + top);
+                var mat = new MatData { Name = "lit_door_fallback", Kind = MatKind.Lit, Mode = MatMode.Opaque };
+                var min = mesh.bounds.min; var max = mesh.bounds.max;
+                var data = new PrimData { Node = gd.Meta.Node, Group = gd.Meta.Node, Min = min, Max = max, Pivot = mesh.bounds.center };
+                var prim = new GpuPrim { Data = data, Mesh = mesh, Mat = mat, Tex = NfProc.DoorPanel(), Door = Doors.Count - 1, Bounds = mesh.bounds };
+                prim.Bounds.Encapsulate(new Bounds(prim.Bounds.center + gd.Meta.Slide, prim.Bounds.size));
+                Prims.Add(prim);
+                made++;
+                NightfallPlugin.Logger?.LogInfo($"[Nightfall] stand-in blade for game door '{g.name}' at ({c.x:F2}, {c.y:F2}), {len:F2} wide, {top:F2} high.");
+            }
+        }
+        catch (Exception e) { NightfallPlugin.Logger?.LogWarning($"[Nightfall] stand-in doors failed: {e.Message}"); }
+        int coupled = 0, outside = 0;
+        foreach (var d in Doors)
+        {
+            if (d.Game != null && !d.Fallback) coupled++;
+            if (d.Game != null && !d.Listed) outside++;
+        }
+        NightfallPlugin.Logger?.LogInfo($"[Nightfall] doors: {all.Count} in the game ({listed.Count} in AllDoors), {coupled} of {p.Doors.Count} package blades coupled, "
+            + $"{made} stand-in blades, {outside} blades follow a door outside AllDoors.");
+    }
+
+    private static float? GroundAtPack(PackData p, float x, float y) => Nf2Package.HeightAt(p, x, y);
+
+    /// Ceiling height of the room the door stands in (or beside), 2.4 if the package does not say.
+    private static float CeilingAt(PackData p, Vector2 c, bool alongX)
+    {
+        var across = alongX ? new Vector2(0f, 1f) : new Vector2(1f, 0f);
+        float best = float.NaN;
+        foreach (var at in new[] { c, c + across * 0.6f, c - across * 0.6f })
+            foreach (var r in p.Rooms)
+                if (r.Indoor && !float.IsNaN(r.Ceiling) && Inside(r.Poly, at.x, at.y))
+                    best = float.IsNaN(best) ? r.Ceiling : Mathf.Max(best, r.Ceiling);
+        return Mathf.Clamp(float.IsNaN(best) ? 2.4f : best + 0.02f, 1.6f, 3.6f);
+    }
+
+    /// A box for a stand-in blade, in the package's space (X = x, Y = height, Z = y, as the camera and the figures). The texture runs across the
+    /// door on both faces (u) and up from the floor (v).
+    private static Mesh DoorMesh(Vector2 c, bool alongX, float len, float thick, float y0, float y1)
+    {
+        var ax = alongX ? new Vector3(1f, 0f, 0f) : new Vector3(0f, 0f, 1f);    // along the blade
+        var nx = alongX ? new Vector3(0f, 0f, 1f) : new Vector3(1f, 0f, 0f);    // across it
+        var o = new Vector3(c.x, 0f, c.y);
+        float hl = len * 0.5f, ht = thick * 0.5f;
+        var pos = new List<Vector3>(24); var nrm = new List<Vector3>(24); var uv = new List<Vector2>(24); var idx = new List<int>(36);
+        void Face(Vector3 a, Vector3 b, Vector3 cc, Vector3 d, Vector3 n, Vector2 ua, Vector2 ub, Vector2 uc, Vector2 ud)
+        {
+            int i = pos.Count;
+            pos.Add(a); pos.Add(b); pos.Add(cc); pos.Add(d);
+            for (int k = 0; k < 4; k++) nrm.Add(n);
+            uv.Add(ua); uv.Add(ub); uv.Add(uc); uv.Add(ud);
+            // both windings: the blade is seen from either side and from inside the light buffer's prepass
+            idx.Add(i); idx.Add(i + 1); idx.Add(i + 2); idx.Add(i); idx.Add(i + 2); idx.Add(i + 3);
+            idx.Add(i); idx.Add(i + 2); idx.Add(i + 1); idx.Add(i); idx.Add(i + 3); idx.Add(i + 2);
+        }
+        Vector3 P(float a, float n, float h) => o + ax * a + nx * n + new Vector3(0f, h, 0f);
+        // the two faces
+        Face(P(-hl, ht, y0), P(hl, ht, y0), P(hl, ht, y1), P(-hl, ht, y1), nx, new(0, 0), new(1, 0), new(1, 1), new(0, 1));
+        Face(P(hl, -ht, y0), P(-hl, -ht, y0), P(-hl, -ht, y1), P(hl, -ht, y1), -nx, new(0, 0), new(1, 0), new(1, 1), new(0, 1));
+        // the two edges and the top, from the frame of the texture
+        Face(P(-hl, -ht, y0), P(-hl, ht, y0), P(-hl, ht, y1), P(-hl, -ht, y1), -ax, new(0.005f, 0), new(0.02f, 0), new(0.02f, 1), new(0.005f, 1));
+        Face(P(hl, ht, y0), P(hl, -ht, y0), P(hl, -ht, y1), P(hl, ht, y1), ax, new(0.005f, 0), new(0.02f, 0), new(0.02f, 1), new(0.005f, 1));
+        Face(P(-hl, ht, y1), P(hl, ht, y1), P(hl, -ht, y1), P(-hl, -ht, y1), Vector3.up, new(0, 0.99f), new(1, 0.99f), new(1, 1), new(0, 1));
+        var mesh = new Mesh { name = "nf_door_fallback" };
+        mesh.vertices = pos.ToArray();
+        mesh.normals = nrm.ToArray();
+        mesh.uv = uv.ToArray();
+        mesh.triangles = idx.ToArray();
+        mesh.RecalculateBounds();
+        mesh.UploadMeshData(true);
+        return mesh;
     }
 
     public static void Tick(float dt)
@@ -426,7 +618,7 @@ internal static class NfWorld
         foreach (var d in Doors)
         {
             float want = 1f;
-            try { if (d.Game != null) want = d.Game.IsOpen ? 1f : 0f; } catch { d.Game = null; }
+            try { want = DoorOpen(d) ? 1f : 0f; } catch { d.Game = null; d.Openable = null; d.Solid = null; }
             d.Open = Mathf.MoveTowards(d.Open, want, dt * 2.6f);
         }
     }

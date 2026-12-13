@@ -1,5 +1,27 @@
 # Changelog: Nightfall
 
+## 0.4.1.3 (Testversion, 2026-12-13)
+
+Drei Korrekturen am Bild, keine neuen Optionen.
+
+### Dekontaminationstüren (Mira HQ, Polus)
+- Die Ansicht folgt jetzt jeder Tür, die das Spiel bewegt, auch den Dekontaminationstüren außerhalb der
+  Sabotage-Türliste (`NfWorld.GameDoors`: `AllDoors`, Upper/LowerDoor jedes `DeconSystem`, alle Türen des Schiffs).
+  Auf Mira sind es `ManualDoor` ohne `IsOpen`; der Zustand kommt dort aus dem Collider.
+- Eine Spieltür ohne Türblatt im Kartenpaket bekommt ein schlichtes Ersatzblatt in Türgröße, vom Boden bis zur
+  Raumdecke, das beim Öffnen im Boden versinkt (`NfProc.DoorPanel`). Paketblätter haben Vorrang.
+
+### Spieler sahen sich nicht (Mira HQ, Polus)
+- Der Sichtlinien-Test (`NfLight.Blocked`) traf die unsichtbaren Raum- und Geräusch-Trigger der Karte und hielt jede
+  Linie in solchen Räumen für verdeckt. Trigger werden jetzt ignoriert. Die Fairness-Regel bleibt unverändert.
+
+### Kamera in Wänden (alle Karten)
+- Die Kamera hält einen kleinen Abstand zum Kartenmodell: beim Laden entsteht aus dem Paket ein Abstandsfeld
+  (`NfEyeField`, Hintergrundthread), `NfEyeGuard` schiebt nur das Bild-Auge auf 0,22 Abstand. Sichtregeln und
+  Spiellogik rechnen weiter mit der wahren Position (`ViewParams.EyePosition`). Nahebene 0,05 auf 0,03.
+- Offline-Prüfung aller Wandstellen: Durchsicht-Stellen Skeld 688 auf 12, Mira 369 auf 6, Polus 744 auf 43,
+  Airship 606 auf 36, Fungle 381 auf 10. Kein messbarer Mehraufwand beim Zeichnen.
+
 ## 0.4.1.2 (Testversion, 2026-12-13)
 
 Zwei neue Host-Optionen im General-Reiter, beide im Standard aus.

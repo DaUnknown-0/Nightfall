@@ -330,4 +330,37 @@ internal static class NfProc
         if (body || legs || pack) { float s = 0.75f + 0.25f * Mathf.Clamp01(1f - Mathf.Abs(x + 0.3f)); return new Color(s, s, s, 1f); }
         return new Color(0f, 0f, 0f, 0f);
     });
+
+    /// The face of a stand-in door blade (NfWorld.FallbackDoors): a steel bulkhead with a framed panel, a
+    /// recessed middle seam and a yellow and black warning band near the floor. u runs across the door,
+    /// v up from the floor.
+    public static Texture2D DoorPanel() => doorPanel != null ? doorPanel : doorPanel = MakeTex(128, 256, (u, v) =>
+    {
+        var steel = new Color(0.50f, 0.55f, 0.60f, 1f);
+        float edge = Mathf.Min(Mathf.Min(u, 1f - u) * 2.2f, Mathf.Min(v, 1f - v) * 4.4f);
+        // outer frame, darker, with a soft bevel
+        if (edge < 0.06f) return Dim(steel, 0.55f + 2.5f * edge);
+        // the warning band
+        if (v > 0.07f && v < 0.15f)
+        {
+            bool yellow = Mathf.Repeat((u * 2.2f + v * 4.4f) * 2.5f, 1f) < 0.5f;
+            return yellow ? new Color(0.92f, 0.74f, 0.16f, 1f) : new Color(0.12f, 0.12f, 0.13f, 1f);
+        }
+        // middle seam where the leaves meet
+        float seam = Mathf.Abs(u - 0.5f);
+        if (seam < 0.012f) return Dim(steel, 0.45f);
+        // two inset panels per leaf
+        float pu = Mathf.Repeat(u * 2f, 1f), pv = v < 0.55f ? (v - 0.19f) / 0.33f : (v - 0.58f) / 0.36f;
+        bool inPanel = pu > 0.12f && pu < 0.88f && pv > 0f && pv < 1f;
+        if (inPanel)
+        {
+            float rim = Mathf.Min(Mathf.Min(pu - 0.12f, 0.88f - pu) * 3f, Mathf.Min(pv, 1f - pv));
+            float k = rim < 0.03f ? 0.78f : 1.08f - 0.06f * v;
+            return new Color(steel.r * k, steel.g * k, steel.b * k * 1.02f, 1f);
+        }
+        float n = 0.96f + 0.04f * Mathf.PerlinNoise(u * 9f, v * 17f);
+        return new Color(steel.r * n, steel.g * n, steel.b * n, 1f);
+    });
+    private static Texture2D doorPanel;
+    private static Color Dim(Color c, float k) => new(c.r * k, c.g * k, c.b * k, 1f);
 }

@@ -164,13 +164,26 @@ internal static class NfLight
     // shadows of the top-down view.
     public const int WallMask = (1 << 9) | (1 << 10) | (1 << 11);
 
+    /// Is the line from a to b cut by a wall of the game? Triggers never count: on several maps the
+    /// room areas, footstep zones and ambience zones are trigger colliders on the wall layer (9) and
+    /// cover whole rooms, so a line test that hit them found a "wall" between any two people and
+    /// nobody was ever shown.
+    /// Autotest only: let the line test hit triggers again (the old behaviour), for before/after checks.
+    internal static bool DiagHitTriggers;
+
     public static bool Blocked(Vector2 a, Vector2 b)
     {
         try
         {
             if ((a - b).sqrMagnitude < 0.0004f) return false;
-            var hit = Physics2D.Linecast(a, b, WallMask);
-            return hit.collider != null;
+            bool hitTriggers = Physics2D.queriesHitTriggers;
+            if (!DiagHitTriggers) Physics2D.queriesHitTriggers = false;
+            try
+            {
+                var hit = Physics2D.Linecast(a, b, WallMask);
+                return hit.collider != null;
+            }
+            finally { Physics2D.queriesHitTriggers = hitTriggers; }
         }
         catch { return false; }
     }

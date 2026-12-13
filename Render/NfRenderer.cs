@@ -173,16 +173,19 @@ internal static class NfRenderer
         public bool Moving;
     }
 
+    internal const float NearPlane = 0.03f;
+
     public static Frame Setup(ViewParams v, PackData pack, bool moving)
     {
         var f = new Frame { View = v, Moving = moving };
-        f.Eye = new Vector3(v.Position.x, v.EyeHeight, v.Position.y);
+        f.Eye = new Vector3(v.EyePosition.x, v.EyeHeight, v.EyePosition.y);
         float cp = Mathf.Cos(v.Pitch);
         f.Forward = new Vector3(Mathf.Cos(v.Heading) * cp, Mathf.Sin(v.Pitch), Mathf.Sin(v.Heading) * cp);
         var rot = Quaternion.LookRotation(f.Forward, Vector3.up);
         f.ViewM = Matrix4x4.Inverse(Matrix4x4.TRS(f.Eye, rot, new Vector3(1f, 1f, -1f)));
         float aspect = UnityEngine.Screen.height > 0 ? UnityEngine.Screen.width / (float)UnityEngine.Screen.height : 16f / 9f;
-        f.Proj = Matrix4x4.Perspective(v.Fov * Mathf.Rad2Deg, aspect, 0.05f, 500f);
+        // near plane 0.03: its corners reach about 0.06 from the eye, well inside the clearance NfEyeGuard keeps
+        f.Proj = Matrix4x4.Perspective(v.Fov * Mathf.Rad2Deg, aspect, NearPlane, 500f);
         // The torch is held low and to the right, and points where the torch heading and the head's
         // pitch say.
         var right = new Vector3(Mathf.Sin(v.Heading), 0f, -Mathf.Cos(v.Heading));
