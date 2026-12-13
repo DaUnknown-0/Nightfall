@@ -39,6 +39,7 @@ public static class NightfallView
     private static int savedCullingMask = int.MinValue;
     private static readonly Dictionary<byte, float> facings = new();
     private static readonly Dictionary<byte, Vector2> lastPos = new();
+    private static readonly Dictionary<byte, float> turnTo = new();
     private static readonly Dictionary<byte, bool> lastScreenLeft = new();
 
     public static bool IsActive { get; private set; }
@@ -112,6 +113,7 @@ public static class NightfallView
         Deactivate();
         facings.Clear();
         lastPos.Clear();
+        turnTo.Clear();
         lastScreenLeft.Clear();
         figures.Clear();
         cachedArrows.Clear();
@@ -125,6 +127,8 @@ public static class NightfallView
         // the frame and light targets are screen-sized: given back with the map, made again on demand
         NfRenderer.Dispose();
         NightfallRides.Clear();
+        NightfallFlares.Reset();
+        NightfallTorches.Clear();
         lastGround = float.NaN;
         if (had)
         {
@@ -399,6 +403,8 @@ public static class NightfallView
 
         CollectMarkers(me, f);
         WorldRelay.Collect(figures, f);
+        NightfallFlares.Collect(figures, f);
+        NightfallTorches.Collect(figures, f);
 
         // back to front
         var eye = new Vector2(f.Eye.x, f.Eye.z);
@@ -450,6 +456,7 @@ public static class NightfallView
             c += new Color(1f, 0.92f, 0.8f) * t;
         }
         c += NfLight.LampsAt(NfWorld.Pack, p, v.Time, v.LightLevel);
+        c += NightfallFlares.LightAt(p, Time.time);
         // the same soft saturation the picture applies (NfLight.Saturate), so a figure is as bright
         // as the wall behind it
         c = new Color(NfLight.Saturate(c.r), NfLight.Saturate(c.g), NfLight.Saturate(c.b), 1f);
@@ -532,7 +539,7 @@ public static class NightfallView
         catch { }
     }
 
-    private static bool IsVisible(PlayerControl p)
+    internal static bool IsVisible(PlayerControl p)
     {
         try
         {
@@ -544,18 +551,30 @@ public static class NightfallView
         catch { return true; }
     }
 
+    /// The facing tracked for a player (radians), NaN when none yet.
+    internal static float FacingOf(byte id) => facings.TryGetValue(id, out float fc) ? fc : float.NaN;
+
+    /// How far a player has to get from the last point before the heading changes. A remote player who
+    /// stops is pulled back a few centimetres by the network correction; read frame by frame that is a
+    /// walk in the opposite direction and turns the figure (and its torch) round.
+    private const float TurnStep = 0.12f;
+
     /// Among Us stores no heading, only a flip: the direction is integrated from movement and held
     /// when a player stops.
     private static float TrackFacing(PlayerControl p, Vector2 pos)
     {
         byte id = p.PlayerId;
         float facing = facings.TryGetValue(id, out float fc) ? fc : 0f;
-        if (lastPos.TryGetValue(id, out var prev))
+        if (lastPos.TryGetValue(id, out var from))
         {
-            var delta = pos - prev;
-            if (delta.sqrMagnitude > 0.000004f)
+            var delta = pos - from;
+            if (delta.sqrMagnitude > TurnStep * TurnStep)
             {
-                float target = Mathf.Atan2(delta.y, delta.x);
+                turnTo[id] = Mathf.Atan2(delta.y, delta.x);
+                lastPos[id] = pos;
+            }
+            if (turnTo.TryGetValue(id, out float target))
+            {
                 float diff = NfMath.WrapAngle(target - facing);
                 facing = NfMath.WrapAngle(facing + diff * Mathf.Clamp01(Time.deltaTime * 14f));
                 facings[id] = facing;
@@ -565,8 +584,8 @@ public static class NightfallView
         {
             try { facing = p.cosmetics.currentBodySprite.BodySprite.flipX ? NfMath.Pi : 0f; } catch { }
             facings[id] = facing;
+            lastPos[id] = pos;
         }
-        lastPos[id] = pos;
         return facing;
     }
 

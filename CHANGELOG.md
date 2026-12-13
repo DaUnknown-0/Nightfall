@@ -1,5 +1,36 @@
 # Changelog: Nightfall
 
+## 0.4.1.2 (Testversion, 2026-12-13)
+
+Zwei neue Host-Optionen im General-Reiter, beide im Standard aus.
+
+### Leuchtfackel (Option 1701 "Nightfall: Flares Per Player", Off / 1 / 2 / 3)
+- Die mittlere Maustaste (Config `Flares / Key`) wirft eine Fackel ein paar Schritte voraus, gestoppt von der ersten
+  Wand. Sie brennt 30 s, flackert am Ende und beleuchtet Boden und Wände für alle.
+- Das Licht zählt in der Sichtregel (`NightfallView.LightAt`): wer neben einer brennenden Fackel steht, ist für alle
+  mit freier Linie im Sichtradius zu sehen, wie neben einer Lampe der Karte. Der verwandelte Wolf kann nicht werfen.
+- Netz: Kanal 231 mit führendem 0xFE (nie eine Spieler-ID), Sub 1 Wurf. Ältere Clients und Clients ohne Nightfall
+  lesen die Nachricht nicht als Handshake.
+
+### Sichtbare Taschenlampen (Optionen 1702 "Nightfall: Visible Torches", 1703 "Nightfall: Torch Glow Beyond Sight")
+- Die Lampe jedes anderen lebenden Spielers legt Lichtflecken auf Wand und Boden, wohin er zeigt, dazu ein heller
+  Punkt an der Hand, solange die Lampe herzeigt. Nur Bild: wer gesehen werden kann, entscheidet weiter die eigene
+  Lampe, die Lampen der Karte und der Sichtradius. Kein Netzverkehr.
+- Die Flecken sind Lichtvolumen im Lichtpuffer, der Renderer dünnt mit denselben Volumen den Nebel aus
+  (`NfRenderer.DrawTorchFogCut`); sonst wurde ein Fleck in einer dunklen Nacht gleich wieder schwarz übernebelt.
+- 1703 zeigt zusätzlich den Handpunkt und weiche Flecken von Spielern draußen im Dunkeln.
+- Die Richtung der Lampe kippte beim Stehenbleiben; sie bleibt jetzt in der letzten Laufrichtung.
+
+### Rundherum
+- Alle Optionen der Mod werden schon im Hauptmenü angemeldet. Vorher fehlten 1701 bis 1703 vor der ersten Runde im
+  Lobby-Menü, und ein Gast verwarf den Wert des Hosts.
+- Selbsttest `NfExtrasDiag` mit `NF_EXTRAS_DIAG=flare|torches`, Bilder in `BepInEx\nf-extras`.
+
+### Geprüft
+- Selbsttests Fackel und Lampen auf Skeld, Lampen auf Polus. Lokal mit drei Clients: Fackel an derselben Stelle mit
+  derselben Restbrenndauer, Sichtregel, Wolf ohne Wurf, Zahl der Fackeln; Lampenflecken dort, wohin der andere läuft.
+  Ein Client ohne Nightfall und einer mit 0.4.1.1 in derselben Lobby ohne Fehler. Nicht mit echter Latenz.
+
 ## 0.4.1.1 (Testversion, 2026-12-09)
 
 Neuaufbau von Grund auf: Renderer, Paketformat und alle elf Karten sind neu. Der Software-Renderer der

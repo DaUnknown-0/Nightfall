@@ -243,11 +243,20 @@ public static class NightfallOptions
 }
 
 /// The first moment at which every plugin is guaranteed to be loaded. See TryRegister.
+/// ALL options of this mod have to exist from here on: an option registered only once a ship is there
+/// is missing from the lobby menu before the first round, and a guest drops the host's value for it.
 [HarmonyPatch(typeof(MainMenuManager), nameof(MainMenuManager.Start))]
 internal static class NightfallOptionRegisterPatch
 {
     public static void Postfix()
     {
-        try { NightfallOptions.TryRegister(); } catch { }
+        try
+        {
+            NightfallOptions.TryRegister();
+            NightfallFlares.Option.TryRegister();
+            NightfallTorches.Option.TryRegister();
+            NightfallTorches.BeyondSight.TryRegister();
+        }
+        catch { }
     }
 }

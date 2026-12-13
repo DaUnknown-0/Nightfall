@@ -46,7 +46,7 @@ public class NightfallPlugin : BasePlugin
 {
     public const string PluginGuid = "com.tormod.nightfall";
     public const string PluginName = "Nightfall";
-    public const string PluginVersion = "0.4.1.1";
+    public const string PluginVersion = "0.4.1.2";
     public static readonly System.Version Version = System.Version.Parse(PluginVersion);
 
     public static ManualLogSource Logger { get; private set; }
@@ -76,6 +76,7 @@ public class NightfallPlugin : BasePlugin
         Logger = Log;
 
         NightfallOptions.Bind(Config);
+        NightfallFlares.Bind(Config);
         Enabled = Config.Bind("Nightfall", "Enabled", true,
             "Use the first-person view (in every mode). Off: this player keeps the top-down view and "
             + "counts as a player without Nightfall, so with RequireEveryone the view stays off for "
@@ -223,6 +224,7 @@ internal static class NightfallDriverPatch
             if (ShipStatus.Instance == null) return;
 
             NightfallDiag.Tick();
+            NfExtrasDiag.Tick();
 
             // ---- the view ----
             if (Input.GetKeyDown(KeyCode.F9))
@@ -238,7 +240,10 @@ internal static class NightfallDriverPatch
 
             NightfallState.PollMapChange();
             NightfallHandshake.Tick();
+            NightfallTorches.Option.TryRegister();
+            NightfallTorches.BeyondSight.TryRegister();
             NightfallState.Tick();
+            NightfallFlares.Tick();
             SurveillanceGuard.Tick();
 
             // The ability keys. Deliberately outside the view's own lifetime: the point of the

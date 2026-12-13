@@ -118,6 +118,16 @@ for the whole lobby:
 | **Always** | the whole round is played in first person |
 | **Never** | the feature is off |
 
+### Flares and visible torches
+
+Two more host options in the General tab, both **Off** by default:
+
+| Option | Effect |
+|---|---|
+| **Nightfall: Flares Per Player** (Off / 1 / 2 / 3) | the middle mouse button (config `Flares / Key`) throws a flare a few steps ahead, stopped by the first wall. It burns for 30 seconds and lights floor and walls for everyone. A player next to a burning flare can be seen like a player next to a lamp of the map. The transformed wolf cannot throw |
+| **Nightfall: Visible Torches** (Off / On) | the torches of the other living players light pools on the walls and floor where they point, plus a small point at the hand while the torch faces you. Picture only: who can be seen is still decided by your own torch, the lamps and the sight radius |
+| **Nightfall: Torch Glow Beyond Sight** (Off / On) | also shows the point at the hand and soft pools of players out in the dark, so a torch gives its bearer away from afar |
+
 ### Where the view stays off on principle
 
 Four locks stand before everything else, before the debug key and before the 3D mode:
@@ -218,6 +228,7 @@ the view of a camera himself.
 | `NightfallControls.cs` | turns the head with the mouse, converts movement into view-relative motion |
 | `NightfallState.cs` | decides when the world flips, handshake included |
 | `NightfallOptions.cs` | the 3D mode as a host-synced TOR option |
+| `NfExtraOption.cs`, `NightfallFlares.cs`, `NightfallTorches.cs` | the flare and the visible torches with their host options |
 | `WorldRelay.cs` | brings the world objects of the roles into frame |
 | `NightfallKeys.cs` | gives every ability a key and writes it onto the button |
 | `NightfallRides.cs` | platform, ladders, zipline |
@@ -228,7 +239,7 @@ the view of a camera himself.
 freeplay switches the view on by itself. `gpu` stands the player in up to ten rooms and measures
 every frame, `bilder` saves pictures of a fixed set of views and of a tour through the rooms of the
 package, `features` runs doors, vents, light sabotage, ghost and meeting. Results go to
-`BepInEx\nightfall-diag`. `NIGHTFALL_MODELS_DIR` points the mod at another package folder; that
+`BepInEx\nightfall-diag`. `NF_EXTRAS_DIAG=flare` or `torches` runs the self test of the flare or of the visible torches (pictures in `BepInEx\nf-extras`). `NIGHTFALL_MODELS_DIR` points the mod at another package folder; that
 folder is then used as it is, without catalogue check and without download.
 
 ## State

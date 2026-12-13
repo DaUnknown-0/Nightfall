@@ -229,7 +229,7 @@ public static class NightfallState
         {
             var client = AmongUsClient.Instance;
             if (client != null && client.GameState != InnerNet.InnerNetClient.GameStates.Started
-                && !(NightfallDiag.Active && client.GameState == InnerNet.InnerNetClient.GameStates.Joined))
+                && !((NightfallDiag.Active || NfExtrasDiag.Active) && client.GameState == InnerNet.InnerNetClient.GameStates.Joined))
                 return false;   // the autotest runs in freeplay, which stays "Joined"
         }
         catch { }
@@ -392,6 +392,7 @@ public static class NightfallState
         }
         catch { }
         radius = Mathf.Clamp(radius, 0.6f, 12f);
+        if (NfExtrasDiag.Active && NfExtrasDiag.RadiusOverride > 0f) radius = NfExtrasDiag.RadiusOverride;
         float scale = Mathf.Clamp(NightfallPlugin.TorchRange?.Value ?? 13f, 4f, 30f) / 13f;
         v.FlashlightRange = Mathf.Max(2f, radius * 1.55f * scale);
         v.ViewDistance = Mathf.Clamp(radius * 2.6f * scale, 4f, 40f);
@@ -406,6 +407,7 @@ public static class NightfallState
         v.LightLevel = LightLevel();
         if (NightfallDiag.Active && NightfallDiag.LightOverride >= 0f) v.LightLevel = NightfallDiag.LightOverride;
         if (NightfallDiag.Active && NightfallDiag.PredatorOverride) v.PredatorVision = true;
+        if (NfExtrasDiag.Active && NfExtrasDiag.LightOverride >= 0f) v.LightLevel = NfExtrasDiag.LightOverride;
 
         // The torch is fumbled on over the first moment, then settles.
         if (transitionStart > 0f)
@@ -612,7 +614,7 @@ public static class NightfallHandshake
     private static readonly Dictionary<byte, string> worlds = new();
 
     /// "key:sha" of the package this player has for the current map, or empty.
-    private static string MyWorld()
+    internal static string MyWorld()
     {
         try { return NightfallPlugin.Enabled?.Value == false ? "" : NfWorld.PackIdentity(); }
         catch { return ""; }
@@ -712,6 +714,15 @@ internal static class NightfallRpcPatch
             if (callId != NightfallHandshake.CallId || __instance == null) return;
             string world = "";
             int position = reader.Position;
+            // A flare (NightfallFlares): marked by a first byte that is never a player id.
+            if (reader.BytesRemaining > 0 && reader.ReadByte() == NightfallFlares.Marker)
+            {
+                try { NightfallFlares.Receive(__instance, reader); }
+                catch { }
+                finally { reader.Position = position; }
+                return;
+            }
+            reader.Position = position;
             try
             {
                 // The game has already consumed NetId and CallId. Read from the current payload

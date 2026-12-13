@@ -266,6 +266,8 @@ internal static class NfRenderer
         // the lamps of the map and its glowing parts light their surroundings (picture only)
         LastLamps = 0;
         if (half && !DiagNoLamps && !v.PredatorVision) draws += DrawLamps(f);
+        if (half && !v.PredatorVision) draws += DrawFlares(f);
+        if (half && !v.PredatorVision) draws += DrawTorches(f);
 
         // ---- 2. opaque world, front to back
         cb.SetRenderTarget(new RenderTargetIdentifier(rt));
@@ -345,6 +347,9 @@ internal static class NfRenderer
             var fogMat = Col(BlendMode.One, BlendMode.OneMinusSrcAlpha, false, CompareFunction.LessEqual);
             var fogMesh = NfLight.FogMesh(f.FogStart, f.FogEnd, out float fogScale);
             cb.DrawMesh(fogMesh, Matrix4x4.TRS(f.Eye, Quaternion.identity, Vector3.one * fogScale), fogMat, 0, 0, ColorBlock(Color.white));
+            // the other players' torches cut through the dark: where their pools land the fog thins,
+            // so a lit wall in sight stays a lit wall (the same volumes as in the light buffer)
+            if (half && !v.PredatorVision) draws += DrawTorchFogCut();
             cb.SetRenderTarget(new RenderTargetIdentifier(rt));
             cb.DrawMesh(full, nearQuad, NfShaders.SpriteMat(null), 0, 0, TexBlock(lowRt, new Color(f.Fog.r, f.Fog.g, f.Fog.b, 1f)));
             draws += 2;
@@ -443,6 +448,88 @@ internal static class NfRenderer
         return n;
     }
 
+    /// The burning flares (NightfallFlares): lamp volumes at full strength whatever the room lights do.
+    private static int DrawFlares(in Frame f)
+    {
+        if (NightfallFlares.Active.Count == 0) return 0;
+        var eye2 = new Vector2(f.Eye.x, f.Eye.z);
+        var far = Col(BlendMode.Zero, BlendMode.OneMinusSrcAlpha, false, CompareFunction.GreaterEqual, CullNearHalf);
+        var near = Col(BlendMode.Zero, BlendMode.OneMinusSrcAlpha, false, CompareFunction.GreaterEqual, CullFarHalf);
+        var back = NfLight.LampMesh(false);
+        var front = NfLight.LampMesh(true);
+        float now = Time.time;
+        int n = 0;
+        foreach (var fl in NightfallFlares.Active)
+        {
+            var l = fl.Lamp;
+            float s = l.Strength * NightfallFlares.Burn(fl, now) * f.View.Fade;
+            if (s < 0.02f) continue;
+            if (Vector3.Distance(l.Pos, f.Eye) - l.Radius > f.FogEnd) continue;
+            if (!SphereInFrustum(l.Pos, l.Radius)) continue;
+            if (!LampSeen(l, eye2, f.View.Time)) continue;
+            var m = Matrix4x4.TRS(l.Pos, Quaternion.identity, Vector3.one * l.Radius);
+            cb.DrawMesh(back, m, far, 0, 0, ColorBlock(new Color(1f, 1f, 1f, s)));
+            cb.DrawMesh(front, m, near, 0, 0, ColorBlock(new Color(1f, 1f, 1f, -s)));
+            n += 2;
+        }
+        return n;
+    }
+
+    /// The torches of the other players (NightfallTorches): lamp volumes where their beams land.
+    private static int DrawTorches(in Frame f)
+    {
+        torchDrawn.Clear();
+        var list = NightfallTorches.Lamps;
+        if (list.Count == 0) return 0;
+        var eye2 = new Vector2(f.Eye.x, f.Eye.z);
+        var far = Col(BlendMode.Zero, BlendMode.OneMinusSrcAlpha, false, CompareFunction.GreaterEqual, CullNearHalf);
+        var near = Col(BlendMode.Zero, BlendMode.OneMinusSrcAlpha, false, CompareFunction.GreaterEqual, CullFarHalf);
+        var back = NfLight.LampMesh(false);
+        var front = NfLight.LampMesh(true);
+        int n = 0;
+        foreach (var (l, s0) in list)
+        {
+            float s = s0 * f.View.Fade;
+            if (s < 0.02f) continue;
+            if (Vector3.Distance(l.Pos, f.Eye) - l.Radius > f.FogEnd) continue;
+            if (!SphereInFrustum(l.Pos, l.Radius)) continue;
+            if (!LampSeen(l, eye2, f.View.Time)) continue;
+            // A torch pool is several times as strong as a lamp of the map, and the ten shells of the lamp
+            // volume showed as rings on the wall: two copies with the shells half a step apart, half each.
+            for (int c = 0; c < 2; c++)
+            {
+                var m = Matrix4x4.TRS(l.Pos, Quaternion.identity, Vector3.one * (l.Radius * (c == 0 ? 1f : 0.93f)));
+                cb.DrawMesh(back, m, far, 0, 0, ColorBlock(new Color(1f, 1f, 1f, s * 0.5f)));
+                cb.DrawMesh(front, m, near, 0, 0, ColorBlock(new Color(1f, 1f, 1f, -s * 0.5f)));
+                torchDrawn.Add((m, s * 0.5f));
+            }
+            n += 4;
+        }
+        NightfallTorches.LastDrawn = n / 4;
+        return n;
+    }
+
+    private static readonly List<(Matrix4x4 m, float s)> torchDrawn = new();
+
+    /// Fog pass: the torch volumes drawn in the light buffer scale the fog down where they light a
+    /// surface (alpha times 1 - s, the same depth trick as the light). Without this a pool two or three
+    /// units away, already inside the fog of a dark night, was lit and then fogged back to black.
+    private static int DrawTorchFogCut()
+    {
+        if (torchDrawn.Count == 0) return 0;
+        var far = Col(BlendMode.Zero, BlendMode.OneMinusSrcAlpha, false, CompareFunction.GreaterEqual, CullNearHalf);
+        var near = Col(BlendMode.Zero, BlendMode.OneMinusSrcAlpha, false, CompareFunction.GreaterEqual, CullFarHalf);
+        var back = NfLight.LampMesh(false);
+        var front = NfLight.LampMesh(true);
+        foreach (var (m, s0) in torchDrawn)
+        {
+            float s = Mathf.Min(40f, s0 * NightfallTorches.FogCut);     // times a shell's alpha of about 0.01
+            cb.DrawMesh(back, m, far, 0, 0, ColorBlock(new Color(1f, 1f, 1f, s)));
+            cb.DrawMesh(front, m, near, 0, 0, ColorBlock(new Color(1f, 1f, 1f, -s)));
+        }
+        return torchDrawn.Count * 2;
+    }
+
     /// Line of sight from the eye to the lamp over the game's walls, cached for a fifth of a second.
     /// A lamp in the next room must not light this side of the wall between.
     private static bool LampSeen(NfLamp l, Vector2 eye2, float now)
@@ -512,6 +599,12 @@ internal static class NfRenderer
     private static Matrix4x4 FigureMatrix(in Billboard fig, Vector3 camYaw)
     {
         var p = new Vector3(fig.Position.x, fig.Base, fig.Position.y);
+        if (fig.Flat)
+        {
+            // lying on the floor, centred on the position: the quad's height runs along the map's y
+            float fw = fig.Width > 0f ? fig.Width : fig.Height;
+            return Matrix4x4.TRS(new Vector3(p.x, p.y + 0.03f, p.z - fig.Height * 0.5f), Quaternion.Euler(90f, 0f, 0f), new Vector3(fw, fig.Height, 1f));
+        }
         var to = new Vector3(p.x, 0f, p.z) - camYaw;
         if (to.sqrMagnitude < 1e-6f) to = Vector3.forward;
         var rot = Quaternion.LookRotation(to.normalized, Vector3.up);
