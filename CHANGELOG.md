@@ -1,5 +1,21 @@
 # Changelog: Nightfall
 
+## 0.4.1.6 (Testversion, 2026-12-20)
+
+Eigene 3D-Pakete für alle Kartenvarianten, Katalog v6 (18 Pakete, 579 MB). Keine neuen Optionen.
+
+### Neue Pakete
+- `villa_large` (große Hollowmere mit Gelände), `wintermanor` (Hollowmere Winter), `amberhive` und
+  `amberhive_2f` (Amberhive mit Krone, beide Etagen in einem Paket), `krampusmarket`, `glacier`, `polarwinter`.
+- `villa` (kleine Hollowmere) neu gebaut: das Haus entspricht wieder der Karte im Spiel, mit Obergeschoss.
+
+### Schlüssel je Variante (`NfWorld.PackKeyForCurrentMap`)
+- Die Variante wird aus der Kartendefinition gelesen, mit der Atlas die Runde gebaut hat: Hollowmere breiter als
+  40 Einheiten = `villa_large`, Amberhive mit Treppen = `amberhive_2f`. Damit melden alle Spieler dasselbe Paket.
+- An der Treppe wird nichts neu geladen, der Schlüssel bleibt auf beiden Etagen gleich.
+- Fehlt das Paket einer Variante, nimmt die Ansicht wie bisher das Paket der Grundkarte. Neue Logzeile
+  `[Nightfall] package key for this map: '<key>'`.
+
 ## 0.4.1.3 (Testversion, 2026-12-13)
 
 Drei Korrekturen am Bild, keine neuen Optionen.

@@ -109,13 +109,113 @@ internal static class NfWorld
         catch { return null; }
     }
 
-    /// Package key for the map being played: one of the eleven map keys, or null.
+    /*
+     * MAP VARIANTS. Some Atlas maps are built in more than one shape under the same Atlas key, and each
+     * shape gets a package of its own:
+     *   villa_large   the villa map in its large size (the house with its grounds around it),
+     *   amberhive_2f  the hive map built with its second floor. The game lays both floors out side by
+     *                 side on one plane and the stairs move the player from one to the other, so a single
+     *                 package holds both floors at their game positions: nothing changes on the stairs,
+     *                 no reload, and every player announces the same package whatever floor they are on.
+     * Maps that other plugins register with Atlas arrive under their own Atlas key (for example
+     * wintermanor, glacier, krampusmarket, polarwinter) and need no rule here.
+     * The shape is read from the definition Atlas built the round with, so it is what everyone plays.
+     * While a variant's own package is missing, the key the map had before is used, as before.
+     */
+    private static System.Reflection.FieldInfo atlasDefField;
+    private static bool atlasDefProbed;
+    private static object variantDef;
+    private static string variantKey;
+
+    /// The definition (AtlasMapDef) of the Atlas map being built or played, or null.
+    private static object AtlasDef()
+    {
+        try
+        {
+            if (!atlasDefProbed)
+            {
+                atlasDefProbed = true;
+                var builder = atlasMaps?.Assembly.GetType("UnknownsAtlas.AtlasMuseumBuilder");
+                atlasDefField = builder?.GetField("D", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            }
+            return atlasDefField?.GetValue(null);
+        }
+        catch { return null; }
+    }
+
+    private static T DefField<T>(object def, string name)
+    {
+        try
+        {
+            var f = def?.GetType().GetField(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+            return f != null && f.GetValue(def) is T v ? v : default;
+        }
+        catch { return default; }
+    }
+
+    /// The variant key of an Atlas map, or the Atlas key itself when the map has no variants.
+    private static string VariantKey(string atlas)
+    {
+        if (atlas != "villa" && atlas != "amberhive") return atlas;
+        var def = AtlasDef();
+        if (def == null) return atlas;
+        if (ReferenceEquals(def, variantDef) && variantKey != null) return variantKey;
+        string key = atlas;
+        if (DefField<string>(def, "Key")?.ToLowerInvariant() == atlas)
+        {
+            if (atlas == "villa")
+            {
+                // the house alone is 34 units wide, with its grounds the map is 50 wide
+                float w = DefField<float>(def, "MaxX") - DefField<float>(def, "MinX");
+                if (w > 40f) key = "villa_large";
+            }
+            else if (DefField<Array>(def, "Stairs")?.Length > 0)
+            {
+                // only the version with the second floor has stairs
+                key = "amberhive_2f";
+            }
+        }
+        variantDef = def;
+        variantKey = key;
+        loggedKeys = null;          // a new build of the map: say again which package it uses
+        return key;
+    }
+
+    private static readonly Dictionary<string, (bool there, float at)> packThere = new();
+
+    /// A package file for this key is in the package folder (checked again every few seconds).
+    private static bool PackageThere(string key)
+    {
+        float now = Time.realtimeSinceStartup;
+        if (packThere.TryGetValue(key, out var e) && now - e.at < 5f) return e.there;
+        bool there = Nf2Package.PathFor(key) != null;
+        packThere[key] = (there, now);
+        return there;
+    }
+
+    private static string loggedKeys;
+
+    /// Package key for the map being played: a vanilla or Atlas map key, a variant key, or null.
     public static string PackKeyForCurrentMap()
     {
         var ship = ShipStatus.Instance;
         if (ship == null) return null;
         string atlas = AtlasActiveKey();
-        if (!string.IsNullOrEmpty(atlas)) return atlas.ToLowerInvariant();
+        if (!string.IsNullOrEmpty(atlas))
+        {
+            atlas = atlas.ToLowerInvariant();
+            string key = VariantKey(atlas);
+            string used = key != atlas && !PackageThere(key) ? atlas : key;
+            string log = key + "|" + used;
+            if (log != loggedKeys)
+            {
+                loggedKeys = log;
+                NightfallPlugin.Logger?.LogInfo(used == key
+                    ? $"[Nightfall] package key for this map: '{key}'."
+                    : $"[Nightfall] package key for this map: '{key}', its package is missing, '{used}' is used as before.");
+            }
+            return used;
+        }
         string n = ship.name.ToLowerInvariant();
         if (n.Contains("dleks")) return null;       // the mirrored Skeld has no package of its own
         if (n.Contains("skeld")) return "skeld";

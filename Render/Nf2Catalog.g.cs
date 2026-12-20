@@ -8,7 +8,7 @@ namespace Nightfall;
 
 internal static class Nf2Catalog
 {
-    public const string Tag = "v5";
+    public const string Tag = "v6";
 
     public static readonly (string key, long size, string sha)[] Files =
     {
@@ -21,7 +21,14 @@ internal static class Nf2Catalog
         ("wald", 30913502L, "6a35bb93bdcce1ad2da8d9f9411d333f9112c071c625c06343a97e4dca46e7fe"),
         ("park", 30481112L, "830ff3f54e1c4e560d968d295bce51c6ad5258887c4caa5bc59255fdf9cda1d7"),
         ("graveyard", 39870741L, "c126bc88c0d688c904d131bfd9422196712fbfc9903fae905a2e2f02de0dbaae"),
-        ("villa", 32991798L, "29cf238e534bc2d28bb07d0604ecfa0d525e80af5b2d9df077b872494c23f029"),
+        ("villa", 32606918L, "2d13040460e3a6f1bb3b6e8c440bbf586a85ca56f69114eadea07e3ef5594471"),
         ("train", 19369391L, "a7686f1935ca01d7219ddd54f1ccac202d078da171b46b8cf9f308b13fc14e0e"),
+        ("villa_large", 36969398L, "40dcd3f44015c9353efeae49fbfdc4ad3b5cff11e21215afc8795f26160298d9"),
+        ("wintermanor", 37298583L, "1cb419d92410d3cbb5809a1ecf3bc6a34fd0adc142b884d7eaa9304b9a0ff6a3"),
+        ("amberhive", 35882108L, "41af160a0a5decda0ebb97c982fdd3be79a581a1b944b98290f9784fc7789740"),
+        ("amberhive_2f", 37090989L, "2b9c262d63f599eabe48c53eb70d7fc0b63c2ac5de247edefb62b0de61c2564b"),
+        ("krampusmarket", 29128408L, "dd2dbc5f93b4c78abd9a7807d3930835c3581007f49bc89da4d650488577eaae"),
+        ("glacier", 30553404L, "b69eb5bc9396ba6aa9db0b5f2dc1c30160ce7840b52615958cf21f426d804272"),
+        ("polarwinter", 21942079L, "4aa0b20bf978938dbfcaaa94cf9a64fe6963d5bf1c277197ff647e226daedf02"),
     };
 }
