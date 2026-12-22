@@ -48,7 +48,8 @@ public static class NightfallState
     // Reflected access to Unknown's Collection
     // ================================================================================
     private static bool ucProbed;
-    private static FieldInfo fActive, fWolfForm, fWerewolf;
+    private static AccessTools.FieldRef<bool> active, wolfForm, howlNight;
+    private static AccessTools.FieldRef<PlayerControl> werewolf;
     private static Type ucWerewolf;
 
     public static bool UcPresent => ucWerewolf != null;
@@ -74,22 +75,20 @@ public static class NightfallState
                 return;
             }
             const BindingFlags f = BindingFlags.Public | BindingFlags.Static;
-            fActive = ucWerewolf.GetField("active", f);
-            fWolfForm = ucWerewolf.GetField("wolfForm", f);
-            fWerewolf = ucWerewolf.GetField("werewolf", f);
-            fHowlNight = ucWerewolf.GetField("howlNight", f);
+            active = Peek.Static<bool>(ucWerewolf.GetField("active", f));
+            wolfForm = Peek.Static<bool>(ucWerewolf.GetField("wolfForm", f));
+            werewolf = Peek.Static<PlayerControl>(ucWerewolf.GetField("werewolf", f));
+            howlNight = Peek.Static<bool>(ucWerewolf.GetField("howlNight", f));
 
             NightfallPlugin.Logger?.LogInfo(
                 $"[Nightfall] Unknown's Collection found. Werewolf hooks: "
-                + $"active={fActive != null}, wolfForm={fWolfForm != null}, werewolf={fWerewolf != null}");
+                + $"active={active != null}, wolfForm={wolfForm != null}, werewolf={werewolf != null}");
         }
         catch (Exception e)
         {
             NightfallPlugin.Logger?.LogError($"[Nightfall] UC probe failed: {e}");
         }
     }
-
-    private static System.Reflection.FieldInfo fHowlNight;
 
     /// True during UC's NIGHT: the transformed wolf, or the howl night in which he stays human but
     /// the crew is on torches all the same (User 2026-10-04: the howl night did not start the view).
@@ -98,7 +97,7 @@ public static class NightfallState
     public static bool NightActive()
     {
         if (WolfFormActive()) return true;
-        try { return fActive != null && fHowlNight != null && (bool)fActive.GetValue(null) && (bool)fHowlNight.GetValue(null); }
+        try { return active != null && howlNight != null && active() && howlNight(); }
         catch { return false; }
     }
 
@@ -108,8 +107,7 @@ public static class NightfallState
         ProbeUc();
         try
         {
-            if (fActive == null || fWolfForm == null) return false;
-            return (bool)fActive.GetValue(null) && (bool)fWolfForm.GetValue(null);
+            return active != null && wolfForm != null && active() && wolfForm();
         }
         catch { return false; }
     }
@@ -126,9 +124,9 @@ public static class NightfallState
     {
         try
         {
-            if (AmongUsClient.Instance == null || !AmongUsClient.Instance.AmHost) return;
+            if (!AmongUsClient.Instance.Alive() || !AmongUsClient.Instance.AmHost) return;
             var hud = HudManager.Instance;
-            if (hud == null || hud.Chat == null || PlayerControl.LocalPlayer == null) return;
+            if (!hud.Alive() || !hud.Chat.Alive() || !PlayerControl.LocalPlayer.Alive()) return;
             hud.Chat.AddChat(PlayerControl.LocalPlayer, text);
         }
         catch { }
@@ -138,14 +136,14 @@ public static class NightfallState
     public static bool WerewolfInRound()
     {
         ProbeUc();
-        try { return fActive != null && (bool)fActive.GetValue(null); }
+        try { return active != null && active(); }
         catch { return false; }
     }
 
     public static PlayerControl TheWerewolf()
     {
         ProbeUc();
-        try { return fWerewolf?.GetValue(null) as PlayerControl; }
+        try { return werewolf != null ? werewolf() : null; }
         catch { return null; }
     }
 
@@ -153,7 +151,7 @@ public static class NightfallState
     {
         var w = TheWerewolf();
         var me = PlayerControl.LocalPlayer;
-        return w != null && me != null && w.PlayerId == me.PlayerId;
+        return w.Alive() && me.Alive() && w.PlayerId == me.PlayerId;
     }
 
     // ================================================================================
@@ -182,13 +180,35 @@ public static class NightfallState
      */
     private static string lastLoggedMap = "";
 
+    /// The answers behind ShouldBeOn that walk the lobby (does everyone have the mod and this map's
+    /// package): they change when a handshake arrives or a player leaves, so four times a second is as
+    /// good as every frame. Recheck() asks again at once.
+    private const float LobbyCheckSeconds = 0.25f;
+    private static float nextMapCheck, nextModCheck;
+    private static bool mapOk, modOk;
+    internal static void Recheck() => nextMapCheck = nextModCheck = 0f;
+
+    private static bool MapOk()
+    {
+        float now = Time.unscaledTime;
+        if (now >= nextMapCheck) { nextMapCheck = now + LobbyCheckSeconds; mapOk = MapIsDescribed(); }
+        return mapOk;
+    }
+
+    private static bool ModOk()
+    {
+        float now = Time.unscaledTime;
+        if (now >= nextModCheck) { nextModCheck = now + LobbyCheckSeconds; modOk = NightfallHandshake.EveryoneHasMod(); }
+        return modOk;
+    }
+
     public static bool MapIsDescribed()
     {
         try
         {
             string key = NfWorld.PackKeyForCurrentMap();
             bool ok = key != null && NightfallHandshake.EveryoneHasWorld(NfWorld.PackIdentity());
-            string shown = key ?? (ShipStatus.Instance != null ? ShipStatus.Instance.name : "?");
+            string shown = key ?? (ShipStatus.Instance.Alive() ? ShipStatus.Instance.name : "?");
             if (!ok && lastLoggedMap != shown && NightfallHandshake.Settled)
             {
                 lastLoggedMap = shown;
@@ -206,14 +226,14 @@ public static class NightfallState
     public static bool ShouldBeOn()
     {
         var me = PlayerControl.LocalPlayer;
-        if (me == null || me.Data == null) return false;
-        if (me.Data.Disconnected) return false;
-        if (me.Data.IsDead) return false;                       // ghosts keep the overview
-        if (ShipStatus.Instance == null) return false;
+        var info = me.Alive() ? me.Info() : null;
+        if (!info.Alive() || info.Disconnected) return false;
+        if (info.IsDead) return false;                       // ghosts keep the overview
+        if (!ShipStatus.Instance.Alive()) return false;
 
         // Meetings, the vote and the exile screen. The head must not follow a cursor that is
         // voting, and the discussion is not a place anybody needs a corridor.
-        if (MeetingHud.Instance != null || ExileController.Instance != null) return false;
+        if (MeetingHud.Instance.Alive() || ExileController.Instance.Alive()) return false;
 
         /*
          * THE ROUND IS OVER. Between the winning condition firing and the scene actually changing
@@ -228,7 +248,7 @@ public static class NightfallState
         try
         {
             var client = AmongUsClient.Instance;
-            if (client != null && client.GameState != InnerNet.InnerNetClient.GameStates.Started
+            if (client.Alive() && client.GameState != InnerNet.InnerNetClient.GameStates.Started
                 && !((NightfallDiag.Active || NfExtrasDiag.Active) && client.GameState == InnerNet.InnerNetClient.GameStates.Joined))
                 return false;   // the autotest runs in freeplay, which stays "Joined"
         }
@@ -236,14 +256,14 @@ public static class NightfallState
 
         // Before the manual override on purpose: on a map with no described world there is nothing
         // worth forcing on, not even for a test.
-        if (!MapIsDescribed()) return false;
+        if (!MapOk()) return false;
 
         if (ManualOverride) return true;
         if (NightfallPlugin.Enabled != null && !NightfallPlugin.Enabled.Value) return false;
 
         var mode = NightfallOptions.Current;
         if (mode == NightfallOptions.Mode.Never) return false;
-        if (!NightfallHandshake.EveryoneHasMod()) return false;
+        if (!ModOk()) return false;
 
         /*
          * WHERE "ALWAYS" STARTS, and why it is not "at round start".
@@ -266,7 +286,7 @@ public static class NightfallState
          */
         if (mode == NightfallOptions.Mode.Always)
         {
-            try { if (IntroCutscene.Instance != null) return false; } catch { }
+            try { if (IntroCutscene.Instance.Alive()) return false; } catch { }
             return true;
         }
 
@@ -296,13 +316,13 @@ public static class NightfallState
         if (NightfallView.HasScene) return;
         try
         {
-            if (ShipStatus.Instance == null || !MapIsDescribed()) return;
+            if (!ShipStatus.Instance.Alive() || !MapIsDescribed()) return;
             if (NightfallPlugin.Enabled != null && !NightfallPlugin.Enabled.Value) return;
             var mode = NightfallOptions.Current;
             if (ManualOverride) { NightfallView.Prebuild(); return; }
             if (mode == NightfallOptions.Mode.Never || !NightfallHandshake.EveryoneHasMod()) return;
             bool need = mode == NightfallOptions.Mode.Always
-                ? IntroCutscene.Instance != null || AmongUsClient.Instance == null
+                ? IntroCutscene.Instance.Alive() || !AmongUsClient.Instance.Alive()
                   || AmongUsClient.Instance.GameState == InnerNet.InnerNetClient.GameStates.Started
                 : WerewolfInRound();
             if (need) NightfallView.Prebuild();
@@ -346,7 +366,7 @@ public static class NightfallState
         }
         if (!want) { activateFailures = 0; nextActivateTry = 0f; }
 
-        if (!NightfallView.IsActive) return;
+        if (!NightfallView.IsActive) { NfRenderer.IdleTick(); return; }
 
         NightfallControls.Tick();
         BuildView();
@@ -357,10 +377,10 @@ public static class NightfallState
     private static void BuildView()
     {
         var me = PlayerControl.LocalPlayer;
-        if (me == null) return;
+        if (!me.Alive()) return;
 
         var v = ViewParams.Default;
-        v.Position = me.GetTruePosition();
+        v.Position = me.TruePos();
         v.Heading = NightfallControls.Heading;
         v.Pitch = NightfallControls.Pitch;
         v.FlashlightDir = NightfallControls.TorchDir;
@@ -369,7 +389,8 @@ public static class NightfallState
         // The setting is horizontal; the projection wants the vertical angle.
         {
             float hFov = Mathf.Clamp(NightfallPlugin.FieldOfView?.Value ?? 105f, 60f, 110f) * Mathf.Deg2Rad;
-            float aspect = Screen.height > 0 ? Screen.width / (float)Screen.height : 16f / 9f;
+            int height = Screen.height;
+            float aspect = height > 0 ? Screen.width / (float)height : 16f / 9f;
             if (aspect < 1f) aspect = 1f;
             v.Fov = 2f * MathF.Atan(MathF.Tan(hFov * 0.5f) / aspect);
         }
@@ -384,9 +405,9 @@ public static class NightfallState
         try
         {
             var ship = ShipStatus.Instance;
-            if (ship != null && me.Data != null)
+            if (ship.Alive() && me.Info().Alive())
             {
-                radius = ship.CalculateLightRadius(me.Data);
+                radius = ship.CalculateLightRadius(me.Info());
                 maxRadius = ship.MaxLightRadius;
             }
         }
@@ -421,16 +442,25 @@ public static class NightfallState
 
     /// 1 with the map's lights on, 0 at night (the wolf's hunt, the howl night) or with the lights
     /// sabotaged to nothing.
+    private static SwitchSystem lights;
+    private static IntPtr lightsOf;
+
     private static float LightLevel()
     {
         if (NightActive()) return 0f;
         try
         {
             var ship = ShipStatus.Instance;
-            if (ship != null && ship.Systems != null && ship.Systems.ContainsKey(SystemTypes.Electrical))
+            if (ship.Alive())
             {
-                var sw = ship.Systems[SystemTypes.Electrical].TryCast<SwitchSystem>();
-                if (sw != null) return NfMath.Clamp01(sw.Level);
+                if (ship.Pointer != lightsOf)
+                {
+                    lights = ship.Systems != null && ship.Systems.ContainsKey(SystemTypes.Electrical)
+                        ? ship.Systems[SystemTypes.Electrical].TryCast<SwitchSystem>() : null;
+                    // not there yet: ask again next frame
+                    if (lights != null) lightsOf = ship.Pointer;
+                }
+                if (lights != null) return NfMath.Clamp01(lights.Level);
             }
         }
         catch { }
@@ -449,15 +479,25 @@ public static class NightfallState
     /// that incident is to poll state instead of detouring, which is exactly what this does, from
     /// the per-frame driver the mod already owns.
     private static int lastShipId;
+    private static IntPtr lastShipPtr;
+    private static float nextShipIdCheck;
 
     public static void PollMapChange()
     {
         try
         {
             var ship = ShipStatus.Instance;
-            int id = ship != null ? ship.GetInstanceID() : 0;
+            // The instance id (a boxed call) settles it; the pointer only saves asking every frame.
+            IntPtr ptr = Native.Ptr(ship);
+            if (ptr == lastShipPtr && Time.unscaledTime < nextShipIdCheck) return;
+            lastShipPtr = ptr;
+            nextShipIdCheck = Time.unscaledTime + 0.25f;
+            int id = ptr != IntPtr.Zero ? ship.GetInstanceID() : 0;
             if (id == lastShipId) return;
             lastShipId = id;
+            lights = null;
+            lightsOf = IntPtr.Zero;
+            Recheck();
 
             NightfallView.Reset();
             ManualOverride = false;
@@ -465,7 +505,7 @@ public static class NightfallState
             activateFailures = 0;
             nextActivateTry = 0f;
             roundOver = false;          // a new map is a new round
-            if (ship == null) return;
+            if (!ship.Alive()) return;
             string key = NfWorld.PackKeyForCurrentMap();
             NightfallPlugin.Logger?.LogInfo(key != null && Nf2Package.PathFor(key) != null
                 ? $"[Nightfall] map '{ship.name}' uses package '{key}'."
@@ -489,6 +529,8 @@ public static class NightfallState
             ManualOverride = false;
             wasOn = false;
             roundOver = false;
+            lights = null;
+            lightsOf = IntPtr.Zero;
             NightfallHandshake.Reset();
         }
     }
@@ -501,7 +543,7 @@ public static class NightfallState
             try
             {
                 var pc = data?.Character;
-                if (pc != null) NightfallHandshake.Forget(pc.PlayerId);
+                if (pc.Alive()) NightfallHandshake.Forget(pc.PlayerId);
             }
             catch { }
         }
@@ -567,6 +609,7 @@ public static class NightfallHandshake
         lastAnnounce = 0f;
         firstAnnounce = -1f;
         warned = false;
+        NightfallState.Recheck();
     }
 
     public static void Announce()
@@ -574,7 +617,7 @@ public static class NightfallHandshake
         try
         {
             var me = PlayerControl.LocalPlayer;
-            if (me == null || AmongUsClient.Instance == null) return;
+            if (!me.Alive() || !AmongUsClient.Instance.Alive()) return;
             // A player who switched the view off keeps the top-down overview: he counts as one
             // without the mod, and the view stays off for everyone (audit 2026-10-04).
             if (NightfallPlugin.Enabled != null && !NightfallPlugin.Enabled.Value) return;
@@ -599,6 +642,7 @@ public static class NightfallHandshake
     {
         respondents.Add(playerId);
         worlds[playerId] = world ?? "";
+        NightfallState.Recheck();
     }
 
     /// A player who leaves takes his entry with him: PlayerIds are reused in a lobby, and a newcomer
@@ -607,6 +651,7 @@ public static class NightfallHandshake
     {
         respondents.Remove(playerId);
         worlds.Remove(playerId);
+        NightfallState.Recheck();
     }
 
     /// Package identity per player for the current map. The view only comes up when EVERYONE has
@@ -627,9 +672,9 @@ public static class NightfallHandshake
         try
         {
             int alive = 0;
-            foreach (var p in PlayerControl.AllPlayerControls)
+            foreach (var p in Engine.Everyone)
             {
-                if (p == null || p.Data == null || p.Data.Disconnected) continue;
+                if (!p.Alive() || !p.Info().Alive() || p.Info().Disconnected) continue;
                 alive++;
                 if (!worlds.TryGetValue(p.PlayerId, out var w) || w != key) return false;
             }
@@ -644,9 +689,9 @@ public static class NightfallHandshake
         try
         {
             int alive = 0;
-            foreach (var p in PlayerControl.AllPlayerControls)
+            foreach (var p in Engine.Everyone)
             {
-                if (p == null || p.Data == null || p.Data.Disconnected) continue;
+                if (!p.Alive() || !p.Info().Alive() || p.Info().Disconnected) continue;
                 alive++;
                 if (!respondents.Contains(p.PlayerId)) return false;
             }
@@ -661,7 +706,7 @@ public static class NightfallHandshake
     {
         try
         {
-            if (PlayerControl.LocalPlayer == null || ShipStatus.Instance == null) return;
+            if (!PlayerControl.LocalPlayer.Alive() || !ShipStatus.Instance.Alive()) return;
             if (Time.time - lastAnnounce > 5f)
             {
                 lastAnnounce = Time.time;
@@ -669,19 +714,19 @@ public static class NightfallHandshake
                 Announce();
             }
 
-            if (warned || AmongUsClient.Instance == null || !AmongUsClient.Instance.AmHost) return;
+            if (warned || Time.time - lastAnnounce > 1f) return;      // only just after an announce round
+            if (!AmongUsClient.Instance.Alive() || !AmongUsClient.Instance.AmHost) return;
             if (NightfallPlugin.RequireEveryone == null || !NightfallPlugin.RequireEveryone.Value) return;
-            if (Time.time - lastAnnounce > 1f) return;      // only just after an announce round
             // Not in the round's first announce round: the clients' own announces are still on the way then,
             // and the host warned about everyone although the view came on for all of them seconds later
             // (multi-client test 2026-11-12). From the second round on every client had a full cycle to answer.
             if (firstAnnounce < 0f || Time.time - firstAnnounce < 4f) return;
 
             var missing = new List<string>();
-            foreach (var p in PlayerControl.AllPlayerControls)
+            foreach (var p in Engine.Everyone)
             {
-                if (p == null || p.Data == null || p.Data.Disconnected) continue;
-                if (!respondents.Contains(p.PlayerId)) missing.Add(p.Data.PlayerName);
+                if (!p.Alive() || !p.Info().Alive() || p.Info().Disconnected) continue;
+                if (!respondents.Contains(p.PlayerId)) missing.Add(p.Info().PlayerName);
             }
             if (missing.Count == 0) return;
             if (!NightfallState.ViewWantedThisRound()) return;
@@ -711,7 +756,7 @@ internal static class NightfallRpcPatch
     {
         try
         {
-            if (callId != NightfallHandshake.CallId || __instance == null) return;
+            if (callId != NightfallHandshake.CallId || !__instance.Alive()) return;
             string world = "";
             int position = reader.Position;
             // A flare (NightfallFlares): marked by a first byte that is never a player id.

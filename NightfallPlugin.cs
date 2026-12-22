@@ -46,7 +46,7 @@ public class NightfallPlugin : BasePlugin
 {
     public const string PluginGuid = "com.tormod.nightfall";
     public const string PluginName = "Nightfall";
-    public const string PluginVersion = "0.4.1.6";
+    public const string PluginVersion = "0.4.1.7";
     public static readonly System.Version Version = System.Version.Parse(PluginVersion);
 
     public static ManualLogSource Logger { get; private set; }
@@ -144,7 +144,7 @@ public class NightfallPlugin : BasePlugin
                 { "Version", Version },
                 { "RepositoryOwner", "DaUnknown-0" },
                 { "RepositoryName", "Nightfall" },
-                { "ButtonColor", new Color(0.68f, 0.36f, 0.95f) },
+                { "ButtonColor", new UnityEngine.Color(0.68f, 0.36f, 0.95f) },
                 { "Enabled", enabledEntry },
                 { "RuntimeEnabled", enabledEntry.Value },
             };
@@ -193,7 +193,7 @@ internal static class NightfallVersionDisplayPatch
     public static void Postfix(PingTracker __instance)
     {
         if (ReferenceEquals(__instance, null) || ReferenceEquals(__instance.text, null) || __instance.text.m_CachedPtr == System.IntPtr.Zero) return;   // no Unity ==: it boxes a bool per call (il2cpp heap), every frame in every mod
-        string text = __instance.text.text;
+        string before = __instance.text.text, text = before;
         if (string.IsNullOrEmpty(text)) return;
 
         cachedLine ??= $"<color=#B18CFF>{NightfallPlugin.PluginName}</color> v{VersionDisplay.Format(NightfallPlugin.Version)}";
@@ -206,7 +206,7 @@ internal static class NightfallVersionDisplayPatch
         // ForceImpostor) and at most the first of them changes anything, because
         // UnknownsCollective.Render is idempotent within a frame. Comparing first turns six
         // rebuilds per frame into one, and into none on frames where the ping text did not move.
-        if (!string.Equals(__instance.text.text, text, StringComparison.Ordinal))
+        if (!string.Equals(before, text, StringComparison.Ordinal))
             __instance.text.text = text;
     }
 }
@@ -221,7 +221,7 @@ internal static class NightfallDriverPatch
     {
         try
         {
-            if (ShipStatus.Instance == null) return;
+            if (!ShipStatus.Instance.Alive()) return;
 
             NightfallDiag.Tick();
             NfExtrasDiag.Tick();

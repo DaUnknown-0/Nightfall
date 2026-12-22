@@ -47,7 +47,7 @@ public static class AvatarCapture
 
     public static void SetLookPostfix(PlayerControl target)
     {
-        try { if (target != null) lookChanged.Add(target.PlayerId); } catch { }
+        try { if (target.Alive()) lookChanged.Add(target.PlayerId); } catch { }
     }
 
     internal static void BeginFrame() => budget = PerFrameBudget;
@@ -68,7 +68,7 @@ public static class AvatarCapture
 
     internal static Snapshot For(PlayerControl p, float dist)
     {
-        if (p == null || p.Data == null) return null;
+        if (!p.Alive() || !p.Info().Alive()) return null;
         var s = Get(players, p.PlayerId);
         bool forced = lookChanged.Contains(p.PlayerId);
         if (Due(s, dist, forced))
@@ -79,13 +79,13 @@ public static class AvatarCapture
             {
                 // The body lives beside the cosmetics layer (BodyForms), hats and visor inside it: take the whole player.
                 var root = p.gameObject;
-                var pet = p.cosmetics != null ? p.cosmetics.currentPet : null;
-                Transform petT = pet != null ? pet.transform : null;
+                var pet = p.cosmetics.Alive() ? p.cosmetics.currentPet : null;
+                Transform petT = pet.Alive() ? pet.transform : null;
                 var all = root.GetComponentsInChildren<SpriteRenderer>(true);
                 foreach (var r in all)
                 {
-                    if (r == null || !r.enabled || r.sprite == null || !r.gameObject.activeInHierarchy) continue;
-                    if (petT != null && r.transform.IsChildOf(petT)) continue;
+                    if (!r.Alive() || !r.IsEnabled() || !r.HasSprite() || !r.IsInScene()) continue;
+                    if (petT.Alive() && r.transform.IsChildOf(petT)) continue;
                     string n = r.name;
                     if (n.Contains("Shadow") || n.Contains("Glow") || n.Contains("Light")) continue;
                     scratch.Add(r);
@@ -95,12 +95,12 @@ public static class AvatarCapture
                     diagLogged++;
                     var sb = new System.Text.StringBuilder();
                     foreach (var r in all)
-                        if (r != null) sb.Append(r.name).Append(r.enabled ? "" : "(off)").Append(r.sprite == null ? "(nosprite)" : "")
-                            .Append(r.gameObject.activeInHierarchy ? "" : "(inactive)").Append("; ");
+                        if (r.Alive()) sb.Append(r.name).Append(r.IsEnabled() ? "" : "(off)").Append(!r.HasSprite() ? "(nosprite)" : "")
+                            .Append(r.IsInScene() ? "" : "(inactive)").Append("; ");
                     NightfallPlugin.Logger?.LogInfo($"[Nightfall/Diag] figure {p.PlayerId} root '{root.name}': {all.Length} renderers, {scratch.Count} usable: {sb}");
                 }
                 bool left = false;
-                try { left = p.cosmetics.currentBodySprite.BodySprite.flipX; } catch { }
+                try { left = p.cosmetics.currentBodySprite.BodySprite.FlipX(); } catch { }
                 if (SpriteSnapshot.Capture(scratch, s, PxPerUnit, 384, left)) lookChanged.Remove(p.PlayerId);
             }
             catch (Exception e) { s.FailedAt = Time.time; NightfallPlugin.Logger?.LogWarning($"[Nightfall] Avatar capture failed: {e.Message}"); }
@@ -113,18 +113,18 @@ public static class AvatarCapture
         position = default;
         try
         {
-            var pet = p?.cosmetics != null ? p.cosmetics.currentPet : null;
-            if (pet == null || !pet.gameObject.activeInHierarchy) return null;
+            var pet = (p?.cosmetics).Alive() ? p.cosmetics.currentPet : null;
+            if (!pet.Alive() || !pet.IsInScene()) return null;
             // The pet's own transform sits on its owner; the animal is drawn by its child renderers,
             // which walk beside. Its foot point is the bottom middle of what is drawn.
-            position = pet.transform.position;
+            position = pet.Pos();
             petScratch.Clear();
             foreach (var r in pet.GetComponentsInChildren<SpriteRenderer>(false))
-                if (r != null && r.enabled && r.sprite != null && r.gameObject.activeInHierarchy) petScratch.Add(r);
+                if (r.Alive() && r.IsEnabled() && r.HasSprite() && r.IsInScene()) petScratch.Add(r);
             if (petScratch.Count > 0)
             {
-                var pb = petScratch[0].bounds;
-                for (int i = 1; i < petScratch.Count; i++) pb.Encapsulate(petScratch[i].bounds);
+                Bounds pb = petScratch[0].Box();
+                for (int i = 1; i < petScratch.Count; i++) pb.Encapsulate(petScratch[i].Box());
                 position = new Vector2(pb.center.x, pb.min.y + 0.06f);
             }
             var s = Get(pets, p.PlayerId);
@@ -133,7 +133,7 @@ public static class AvatarCapture
                 budget--;
                 scratch.Clear();
                 scratch.AddRange(petScratch);
-                bool left = scratch.Count > 0 && scratch[0].flipX;
+                bool left = scratch.Count > 0 && scratch[0].FlipX();
                 SpriteSnapshot.Capture(scratch, s, PxPerUnit, 256, left);
             }
             return s.Valid ? s : null;
@@ -152,7 +152,7 @@ public static class AvatarCapture
                 budget--;
                 scratch.Clear();
                 foreach (var r in body.GetComponentsInChildren<SpriteRenderer>(false))
-                    if (r != null && r.enabled && r.sprite != null && r.gameObject.activeInHierarchy) scratch.Add(r);
+                    if (r.Alive() && r.IsEnabled() && r.HasSprite() && r.IsInScene()) scratch.Add(r);
                 SpriteSnapshot.Capture(scratch, s, PxPerUnit, 256, false);
             }
             return s.Valid ? s : null;

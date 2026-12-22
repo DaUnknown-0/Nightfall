@@ -77,13 +77,15 @@ internal static class NightfallFlares
             float now = Time.time;
             for (int i = Active.Count - 1; i >= 0; i--)
                 if (now - Active[i].Lit > BurnSeconds) Active.RemoveAt(i);
-            if (ShipStatus.Instance == null) { Reset(); return; }
+            if (!ShipStatus.Instance.Alive()) { Reset(); return; }
 
-            bool canThrow = NightfallView.IsActive && PerRound > 0 && !NightfallView.View.PredatorVision
-                            && PlayerControl.LocalPlayer != null && PlayerControl.LocalPlayer.Data != null
-                            && !PlayerControl.LocalPlayer.Data.IsDead && !NightfallControls.InputSuspended;
-            UpdateHud(NightfallView.IsActive && PerRound > 0 && !NightfallView.View.PredatorVision);
-            if (canThrow && Left > 0 && Key != null && Input.GetKeyDown(Key.Value)) Throw();
+            bool show = NightfallView.IsActive && PerRound > 0 && !NightfallView.View.PredatorVision;
+            UpdateHud(show);
+            // the key first: everything after it is only asked in the frame it goes down
+            if (!show || Key == null || !Input.GetKeyDown(Key.Value) || Left <= 0) return;
+            var me = PlayerControl.LocalPlayer;
+            var info = me.Alive() ? me.Info() : null;
+            if (info.Alive() && !info.IsDead && !NightfallControls.InputSuspended) Throw();
         }
         catch (Exception e) { NightfallPlugin.Logger?.LogWarning($"[Nightfall] flares: {e.Message}"); }
     }
@@ -92,8 +94,8 @@ internal static class NightfallFlares
     public static bool Throw()
     {
         var me = PlayerControl.LocalPlayer;
-        if (me == null || Left <= 0) return false;
-        var from = me.GetTruePosition();
+        if (!me.Alive() || Left <= 0) return false;
+        Vector2 from = me.TruePos();
         float h = NightfallControls.Heading;
         var dir = new Vector2(Mathf.Cos(h), Mathf.Sin(h));
         float reach = ThrowReach;
@@ -102,7 +104,7 @@ internal static class NightfallFlares
             // tables and consoles (ShortObjects, layer 12) stop it too, or it lands hidden behind them
             foreach (var hit in Physics2D.RaycastAll(from, dir, ThrowReach, NfLight.WallMask | (1 << 12)))
             {
-                if (hit.collider == null || hit.collider.isTrigger) continue;
+                if (!hit.collider.Alive() || hit.collider.isTrigger) continue;
                 // a bench or console right at the feet is thrown over
                 if (hit.collider.gameObject.layer == 12 && hit.distance < 0.8f) continue;
                 reach = Mathf.Min(reach, Mathf.Max(0f, hit.distance - 0.3f));
@@ -231,28 +233,39 @@ internal static class NightfallFlares
         try
         {
             if (!show) { HideHud(); return; }
+            int left = Left, w = Screen.width, h = Screen.height;
+            if (hudShown && hud.Alive() && left == hudLeft && w == hudW && h == hudH && Key?.Value == hudKey) return;
             var hm = HudManager.Instance;
-            if (hm == null || hm.KillButton == null || hm.KillButton.cooldownTimerText == null) return;
-            if (hud == null)
+            if (!hm.Alive() || !hm.KillButton.Alive() || !hm.KillButton.cooldownTimerText.Alive()) return;
+            if (!hud.Alive())
             {
                 hud = UnityEngine.Object.Instantiate(hm.KillButton.cooldownTimerText, hm.transform);
                 hud.name = "NightfallFlareCount";
                 hud.enableWordWrapping = false;
                 hud.alignment = TextAlignmentOptions.Left;
-                hud.transform.localScale = Vector3.one * 0.42f;
+                hud.transform.SetScale(Vector3.one * 0.42f);
             }
-            float aspect = Screen.height > 0 ? Screen.width / (float)Screen.height : 16f / 9f;
-            hud.transform.localPosition = new Vector3(-3f * aspect + 0.35f, -0.6f, -60f);
+            float aspect = h > 0 ? w / (float)h : 16f / 9f;
+            hud.transform.SetLocalPos(new Vector3(-3f * aspect + 0.35f, -0.6f, -60f));
             string key = Key?.Value == KeyCode.Mouse2 ? "Middle Mouse" : Key?.Value.ToString();
-            hud.text = Left > 0 ? $"Flares: {Left}  [{key}]" : "Flares: none left";
-            hud.color = Left > 0 ? new Color(1f, 0.62f, 0.45f, 1f) : new Color(0.7f, 0.7f, 0.7f, 0.8f);
-            hud.gameObject.SetActive(true);
+            hud.text = left > 0 ? $"Flares: {left}  [{key}]" : "Flares: none left";
+            hud.color = left > 0 ? new Color(1f, 0.62f, 0.45f, 1f) : new Color(0.7f, 0.7f, 0.7f, 0.8f);
+            hud.SetOn(true);
+            hudLeft = left; hudW = w; hudH = h; hudKey = Key?.Value;
+            hudShown = true;
         }
         catch { }
     }
 
+    // What the label shows right now: TextMeshPro rebuilds its mesh on every write.
+    private static bool hudShown;
+    private static int hudLeft, hudW, hudH;
+    private static KeyCode? hudKey;
+
     private static void HideHud()
     {
-        try { if (hud != null) hud.gameObject.SetActive(false); } catch { hud = null; }
+        if (!hudShown) return;
+        hudShown = false;
+        try { if (hud.Alive()) hud.SetOn(false); } catch { hud = null; }
     }
 }

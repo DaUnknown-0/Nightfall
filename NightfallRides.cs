@@ -81,24 +81,24 @@ public static class NightfallRides
         try
         {
             var ship = ShipStatus.Instance;
-            if (ship == null) return;
+            if (!ship.Alive()) return;
 
             // ---- platform ----
             try
             {
                 platform = ship.GetComponentInChildren<MovingPlatformBehaviour>(true);
-                if (platform != null)
+                if (platform.Alive())
                 {
-                    var l = platform.LeftPosition;
-                    var r = platform.RightPosition;
+                    Vector3 l = platform.LeftPosition;
+                    Vector3 r = platform.RightPosition;
                     platformLeftUse = new Vector2(platform.LeftUsePosition.x, platform.LeftUsePosition.y);
                     platformRightUse = new Vector2(platform.RightUsePosition.x, platform.RightUsePosition.y);
                     platformRadius = 0.75f;
                     try
                     {
                         var sr = platform.GetComponentInChildren<SpriteRenderer>();
-                        if (sr != null && sr.bounds.extents.x > 0.2f)
-                            platformRadius = Mathf.Clamp(sr.bounds.extents.x, 0.4f, 1.5f);
+                        if (sr.Alive() && ((Bounds)sr.Box()).extents.x > 0.2f)
+                            platformRadius = Mathf.Clamp(((Bounds)sr.Box()).extents.x, 0.4f, 1.5f);
                     }
                     catch { }
                     NightfallPlugin.Logger?.LogInfo(
@@ -112,9 +112,9 @@ public static class NightfallRides
             {
                 foreach (var ld in UnityEngine.Object.FindObjectsOfType<Ladder>())
                 {
-                    if (ld == null || ld.IsTop || ld.Destination == null) continue;
-                    var b = ld.transform.position;
-                    var t = ld.Destination.transform.position;
+                    if (!ld.Alive() || ld.IsTop || !ld.Destination.Alive()) continue;
+                    Vector3 b = ld.Pos();
+                    Vector3 t = ld.Destination.Pos();
                     ladders.Add(new LadderRun
                     {
                         Bottom = new Vector2(b.x, b.y),
@@ -131,13 +131,13 @@ public static class NightfallRides
             try
             {
                 zipline = ship.GetComponentInChildren<ZiplineBehaviour>(true);
-                if (zipline != null && zipline.handleTop != null && zipline.handleBottom != null
-                    && zipline.landingPositionTop != null && zipline.landingPositionBottom != null)
+                if (zipline.Alive() && zipline.handleTop.Alive() && zipline.handleBottom.Alive()
+                    && zipline.landingPositionTop.Alive() && zipline.landingPositionBottom.Alive())
                 {
-                    zipTop = zipline.handleTop.position;
-                    zipBottom = zipline.handleBottom.position;
-                    zipLandTop = zipline.landingPositionTop.position;
-                    zipLandBottom = zipline.landingPositionBottom.position;
+                    zipTop = zipline.handleTop.Pos();
+                    zipBottom = zipline.handleBottom.Pos();
+                    zipLandTop = zipline.landingPositionTop.Pos();
+                    zipLandBottom = zipline.landingPositionBottom.Pos();
                     zipValid = true;
                     NightfallPlugin.Logger?.LogInfo(
                         $"[Nightfall] zipline found: top ({zipTop.x:0.##}, {zipTop.y:0.##}) -> bottom ({zipBottom.x:0.##}, {zipBottom.y:0.##}).");
@@ -158,11 +158,11 @@ public static class NightfallRides
         if (!NfWorld.Ready) return null;
 
         // Platform: the disc under the player's feet is the ride, whatever the pit says.
-        if (platform != null)
+        if (platform.Alive())
         {
             try
             {
-                var pp = platform.transform.position;
+                Vector3 pp = platform.Pos();
                 float dx = pos.x - pp.x, dy = pos.y - pp.y;
                 float reach = platformRadius + 0.3f;
                 if (dx * dx + dy * dy <= reach * reach)
@@ -208,9 +208,9 @@ public static class NightfallRides
     {
         try
         {
-            if (platform == null) return Vector3.zero;
-            var p = platform.transform.position;
-            var l = platform.LeftPosition;
+            if (!platform.Alive()) return Vector3.zero;
+            Vector3 p = platform.Pos();
+            Vector3 l = platform.LeftPosition;
             return new Vector3(p.x - l.x, 0f, p.y - l.y);
         }
         catch { platform = null; return Vector3.zero; }

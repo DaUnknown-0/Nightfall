@@ -45,7 +45,6 @@ internal sealed class PrimData
 {
     public string Node = "", Room = "", Group;   // Group: door_/spin_/bob_/ride_ node name, or null
     public Vector3[] Pos;
-    public Vector3[] Nrm;
     public Vector2[] Uv;
     public Color[] Col;                          // vertex colour times material factor, or null
     public int[] Idx;
@@ -186,9 +185,15 @@ internal static class Nf2Package
             var e = zip.GetEntry(name) ?? zip.GetEntry(name.Replace('\\', '/')) ?? zip.GetEntry(name.Replace('/', '\\'));
             if (e == null) return null;
             using var s = e.Open();
-            using var ms = new MemoryStream((int)Math.Max(0, e.Length));
-            s.CopyTo(ms);
-            return ms.ToArray();
+            // straight into an array of the right size: a stream in between held the 40 MB twice
+            var data = new byte[e.Length];
+            for (int at = 0; at < data.Length;)
+            {
+                int n = s.Read(data, at, data.Length - at);
+                if (n <= 0) throw new InvalidDataException(name + " is cut short");
+                at += n;
+            }
+            return data;
         }
 
         var metaBytes = Read("meta.json") ?? throw new InvalidDataException("meta.json missing");
@@ -357,7 +362,7 @@ internal static class Nf2Package
     }
 }
 
-/// Minimal glTF 2.0 binary reader: triangles, POSITION, NORMAL, TEXCOORD_0, COLOR_0, the base colour
+/// Minimal glTF 2.0 binary reader: triangles, POSITION, TEXCOORD_0, COLOR_0, the base colour
 /// texture and factor, alpha mode, node hierarchy with TRS or matrix. Positions are baked into world
 /// space and converted to Unity space (x, h, y) with the winding reversed (the axis flip mirrors).
 internal static class Gltf
@@ -503,31 +508,33 @@ internal static class Gltf
         static bool IsGroup(string n) => n.StartsWith("door_") || n.StartsWith("spin_") || n.StartsWith("bob_") || n.StartsWith("ride_");
 
         int tris = 0;
+        // one buffer each for the whole package: it grows to the largest part instead of a new array per part
+        float[] posBuf = null, uvBuf = null, colBuf = null;
         for (int i = 0; i < nodeCount; i++)
         {
             var nd = nodes[i];
             if (!nd.TryGetProperty("mesh", out var mi)) continue;
             var mesh = meshes[mi.GetInt32()];
             var M = WorldOf(i);
-            var normalM = M.inverse.transpose;
             int gi = AncestorIndex(i, IsGroup);
             string group = gi >= 0 ? Name(gi) : null;
             Vector3 pivot = Vector3.zero;
-            if (gi >= 0) { var gp = WorldOf(gi).GetColumn(3); pivot = new Vector3(gp.x, gp.y, -gp.z); }
+            if (gi >= 0) { var gp = WorldOf(gi); pivot = new Vector3(gp.m03, gp.m13, -gp.m23); }
             string room = Ancestor(i, n => n.StartsWith("room_")) ?? "";
             foreach (var pr in mesh.GetProperty("primitives").EnumerateArray())
             {
                 if (pr.TryGetProperty("mode", out var mode) && mode.GetInt32() != 4) continue;   // triangles only
                 var at = pr.GetProperty("attributes");
-                var pos = ReadVec(glb, binOff, views, accs, at.GetProperty("POSITION").GetInt32(), 3);
-                int n = pos.Length / 3;
-                float[] nrm = at.TryGetProperty("NORMAL", out var na) ? ReadVec(glb, binOff, views, accs, na.GetInt32(), 3) : null;
-                float[] uv = at.TryGetProperty("TEXCOORD_0", out var ta) ? ReadVec(glb, binOff, views, accs, ta.GetInt32(), 2) : null;
+                int n = ReadVec(glb, binOff, views, accs, at.GetProperty("POSITION").GetInt32(), 3, ref posBuf);
+                var pos = posBuf;
+                float[] uv = null;
+                if (at.TryGetProperty("TEXCOORD_0", out var ta)) { ReadVec(glb, binOff, views, accs, ta.GetInt32(), 2, ref uvBuf); uv = uvBuf; }
                 float[] col = null; int colN = 4;
                 if (at.TryGetProperty("COLOR_0", out var ca))
                 {
                     colN = accs[ca.GetInt32()].GetProperty("type").GetString() == "VEC3" ? 3 : 4;
-                    col = ReadVec(glb, binOff, views, accs, ca.GetInt32(), colN);
+                    ReadVec(glb, binOff, views, accs, ca.GetInt32(), colN, ref colBuf);
+                    col = colBuf;
                 }
                 int[] idx;
                 if (pr.TryGetProperty("indices", out var ia)) idx = ReadIndices(glb, binOff, views, accs, ia.GetInt32());
@@ -540,7 +547,7 @@ internal static class Gltf
                 var p = new PrimData
                 {
                     Node = Name(i), Room = room, Group = group, Mat = matIdx, Pivot = pivot,
-                    Pos = new Vector3[n], Nrm = new Vector3[n], Uv = new Vector2[n],
+                    Pos = new Vector3[n], Uv = new Vector2[n],
                 };
                 var mn = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
                 var mx = -mn;
@@ -550,12 +557,6 @@ internal static class Gltf
                     var u = new Vector3(w.x, w.y, -w.z);
                     p.Pos[k] = u;
                     mn = Vector3.Min(mn, u); mx = Vector3.Max(mx, u);
-                    if (nrm != null)
-                    {
-                        var wn = normalM.MultiplyVector(new Vector3(nrm[k * 3], nrm[k * 3 + 1], nrm[k * 3 + 2])).normalized;
-                        p.Nrm[k] = new Vector3(wn.x, wn.y, -wn.z);
-                    }
-                    else p.Nrm[k] = Vector3.up;
                     if (uv != null) p.Uv[k] = new Vector2(uv[k * 2], flipV ? 1f - uv[k * 2 + 1] : uv[k * 2 + 1]);
                 }
                 p.Min = mn; p.Max = mx;
@@ -590,11 +591,13 @@ internal static class Gltf
     {
         if (n.TryGetProperty("matrix", out var m))
         {
-            var r = new Matrix4x4();
-            for (int c = 0; c < 4; c++)
-                for (int row = 0; row < 4; row++)
-                    r[row, c] = m[c * 4 + row].GetSingle();
-            return r;
+            // sixteen numbers, column by column
+            float N(int i) => m[i].GetSingle();
+            return new Matrix4x4
+            {
+                m00 = N(0), m10 = N(1), m20 = N(2), m30 = N(3), m01 = N(4), m11 = N(5), m21 = N(6), m31 = N(7),
+                m02 = N(8), m12 = N(9), m22 = N(10), m32 = N(11), m03 = N(12), m13 = N(13), m23 = N(14), m33 = N(15)
+            };
         }
         var t = Vector3.zero; var q = Quaternion.identity; var s = Vector3.one;
         if (n.TryGetProperty("translation", out var tt)) t = new Vector3(tt[0].GetSingle(), tt[1].GetSingle(), tt[2].GetSingle());
@@ -603,7 +606,8 @@ internal static class Gltf
         return Matrix4x4.TRS(t, q, s);
     }
 
-    private static float[] ReadVec(byte[] glb, int binOff, JsonElement views, JsonElement accs, int ai, int comps)
+    /// Reads an accessor as floats into `r` (made larger when needed) and returns the number of elements.
+    private static int ReadVec(byte[] glb, int binOff, JsonElement views, JsonElement accs, int ai, int comps, ref float[] r)
     {
         var a = accs[ai];
         int count = a.GetProperty("count").GetInt32();
@@ -612,7 +616,8 @@ internal static class Gltf
         int off = binOff + (v.TryGetProperty("byteOffset", out var bo) ? bo.GetInt32() : 0) + (a.TryGetProperty("byteOffset", out var ao) ? ao.GetInt32() : 0);
         int csize = ctype switch { 5126 => 4, 5123 => 2, 5122 => 2, 5121 => 1, 5120 => 1, _ => 4 };
         int stride = v.TryGetProperty("byteStride", out var bs) ? bs.GetInt32() : csize * comps;
-        var r = new float[count * comps];
+        if (r == null || r.Length < count * comps) r = new float[count * comps];
+        if (ctype == 5126 && stride == 4 * comps) { Buffer.BlockCopy(glb, off, r, 0, count * comps * 4); return count; }
         for (int i = 0; i < count; i++)
         {
             int p = off + i * stride;
@@ -630,7 +635,7 @@ internal static class Gltf
                 };
             }
         }
-        return r;
+        return count;
     }
 
     private static int[] ReadIndices(byte[] glb, int binOff, JsonElement views, JsonElement accs, int ai)

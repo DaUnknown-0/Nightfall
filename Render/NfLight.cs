@@ -104,7 +104,7 @@ internal static class NfLight
     /// exactly the surfaces inside the sphere. Needs a float light buffer (no clamping of the factor).
     public static Mesh LampMesh(bool front)
     {
-        if (lampBack != null && lampFront != null) return front ? lampFront : lampBack;
+        if (lampBack.Alive() && lampFront.Alive()) return front ? lampFront : lampBack;
         var pb = new List<Vector3>(); var cb = new List<Color>(); var ib = new List<int>();
         var pf = new List<Vector3>(); var cf = new List<Color>(); var iF = new List<int>();
         float step = LampPeak / LampShells;
@@ -171,18 +171,33 @@ internal static class NfLight
     /// Autotest only: let the line test hit triggers again (the old behaviour), for before/after checks.
     internal static bool DiagHitTriggers;
 
+    private static bool inFrame, frameHitTriggers;
+
+    /// The view asks for dozens of lines per frame: it switches the triggers off once before and restores the
+    /// game's setting once after, instead of round every single line.
+    public static void BeginFrame()
+    {
+        frameHitTriggers = Physics2D.queriesHitTriggers;
+        if (frameHitTriggers && !DiagHitTriggers) Physics2D.queriesHitTriggers = false;
+        inFrame = true;
+    }
+
+    public static void EndFrame()
+    {
+        if (!inFrame) return;
+        inFrame = false;
+        if (frameHitTriggers && !DiagHitTriggers) Physics2D.queriesHitTriggers = true;
+    }
+
     public static bool Blocked(Vector2 a, Vector2 b)
     {
         try
         {
             if ((a - b).sqrMagnitude < 0.0004f) return false;
+            if (inFrame) return Physics2D.Linecast(a, b, WallMask).m_Collider != 0;
             bool hitTriggers = Physics2D.queriesHitTriggers;
             if (!DiagHitTriggers) Physics2D.queriesHitTriggers = false;
-            try
-            {
-                var hit = Physics2D.Linecast(a, b, WallMask);
-                return hit.collider != null;
-            }
+            try { return Physics2D.Linecast(a, b, WallMask).m_Collider != 0; }
             finally { Physics2D.queriesHitTriggers = hitTriggers; }
         }
         catch { return false; }
@@ -232,7 +247,7 @@ internal static class NfLight
     /// floor, so the dim tail is covered too): every step is a few per cent of the light around it.
     public static Mesh TorchMesh()
     {
-        if (torchMesh != null) return torchMesh;
+        if (torchMesh.Alive()) return torchMesh;
         var pos = new List<Vector3>();
         var col = new List<Color>();
         var idx = new List<int>();
@@ -286,7 +301,7 @@ internal static class NfLight
     /// Spill spheres around the eye (unit: world units, not scaled).
     public static Mesh SpillMesh()
     {
-        if (spillMesh != null) return spillMesh;
+        if (spillMesh.Alive()) return spillMesh;
         var pos = new List<Vector3>(); var col = new List<Color>(); var idx = new List<int>();
         float prev = ScreenSpill(0f);
         for (int s = 1; s <= SpillShells; s++)
@@ -314,23 +329,58 @@ internal static class NfLight
     public static Mesh FogMesh(float start, float end, out float scale)
     {
         scale = 1f;
-        if (fogMesh != null && fogEnd > 0f && Mathf.Abs(start / end - fogStart / fogEnd) < 0.02f)
+        if (fogMesh.Alive() && fogEnd > 0f && Mathf.Abs(start / end - fogStart / fogEnd) < 0.02f)
         {
             scale = end / fogEnd;
             return fogMesh;
         }
         fogStart = start; fogEnd = end;
-        var pos = new List<Vector3>(); var col = new List<Color>(); var idx = new List<int>();
+        if (fogMesh.Alive() && fogPos != null)
+        {
+            // only the radii differ: move the points, keep colours and triangles
+            unsafe
+            {
+                var p = (UnityEngine.Vector3*)IntPtr.Add(fogPos.Pointer, 4 * IntPtr.Size);
+                int per = fogUnit.Length;
+                for (int k = 1; k <= FogShells; k++)
+                {
+                    float r = start + (end - start) * k / FogShells;
+                    for (int i = 0; i < per; i++, p++) { p->x = fogUnit[i].x * r; p->y = fogUnit[i].y * r; p->z = fogUnit[i].z * r; }
+                }
+            }
+            fogMesh.vertices = fogPos;
+            return fogMesh;
+        }
+        const int seg = 36, rings = 18, points = (seg + 1) * (rings + 1);
+        var pos = new List<Vector3>(points * FogShells); var col = new List<Color>(points * FogShells); var idx = new List<int>(seg * rings * 6 * FogShells);
         float prevRemain = 1f;
         for (int k = 1; k <= FogShells; k++)
         {
             float remain = FogRemain(k);
             float a = Mathf.Clamp01(prevRemain > 1e-4f ? 1f - remain / prevRemain : 1f);
             prevRemain = remain;
-            Sphere(pos, col, idx, start + (end - start) * k / FogShells, new Color(a, a, a, a), 36, 18);
+            Sphere(pos, col, idx, start + (end - start) * k / FogShells, new Color(a, a, a, a), seg, rings);
         }
-        fogMesh = Rebuild(fogMesh, "nf_fog", pos, col, idx);
+        fogMesh = Rebuild(fogMesh, "nf_fog", pos, col, idx, keep: true);
+        var unit = new List<Vector3>(points);
+        Sphere(unit, new List<Color>(points), new List<int>(), 1f, default, seg, rings);
+        fogUnit = unit.ToArray();
+        fogPos = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector3>(points * FogShells);
         return fogMesh;
+    }
+
+    private static Vector3[] fogUnit;       // one shell of radius 1
+    private static Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector3> fogPos;
+
+    /// The light geometry is about 10 MB: given back after the round, built again at the next activation.
+    public static void Release()
+    {
+        foreach (var m in new[] { torchMesh, spillMesh, fogMesh, lampBack, lampFront })
+            try { if (m.Alive()) UnityEngine.Object.Destroy(m); } catch { }
+        torchMesh = spillMesh = fogMesh = lampBack = lampFront = null;
+        fogUnit = null;
+        fogPos = null;
+        fogStart = fogEnd = -1f;
     }
 
     /// Fraction of fog at distance d, matching FogMesh.
@@ -364,21 +414,21 @@ internal static class NfLight
             }
     }
 
-    public static Mesh Rebuild(Mesh m, string name, List<Vector3> pos, List<Color> col, List<int> idx, List<Vector2> uv = null)
+    /// A new mesh in place of `m`. It goes to the graphics card without a copy in the process, unless `keep` is
+    /// set (its points are changed later).
+    public static Mesh Rebuild(Mesh m, string name, List<Vector3> pos, List<Color> col, List<int> idx, List<Vector2> uv = null, bool keep = false)
     {
-        if (m == null)
-        {
-            m = new Mesh { name = name };
-            m.hideFlags = HideFlags.HideAndDontSave;
-            UnityEngine.Object.DontDestroyOnLoad(m);
-        }
-        else m.Clear();
+        if (m.Alive()) UnityEngine.Object.Destroy(m);
+        m = new Mesh { name = name };
+        m.hideFlags = HideFlags.HideAndDontSave;
+        UnityEngine.Object.DontDestroyOnLoad(m);
         if (pos.Count > 65535) m.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-        m.vertices = pos.ToArray();
-        m.colors = col.ToArray();
-        if (uv != null) m.uv = uv.ToArray();
-        m.triangles = idx.ToArray();
+        m.vertices = pos.ToArray().ToIl2Cpp();
+        m.colors = col.ToArray().ToIl2Cpp();
+        if (uv != null) m.uv = uv.ToArray().ToIl2Cpp();
+        m.triangles = idx.ToArray().ToIl2Cpp();
         m.bounds = new Bounds(Vector3.zero, Vector3.one * 2000f);   // never culled by Unity
+        if (!keep) m.UploadMeshData(true);
         return m;
     }
 }

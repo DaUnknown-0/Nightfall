@@ -21,7 +21,7 @@ internal sealed class NfExtraOption
     public readonly string Name;
     public readonly string[] Labels;
     private object option;
-    private FieldInfo fSelection;
+    private HarmonyLib.AccessTools.FieldRef<object, int> selection;
     private bool tried;
     private int attempts;
     /// Autotest only: overrides the selection while >= 0.
@@ -36,9 +36,9 @@ internal sealed class NfExtraOption
             if (DiagSelection >= 0) return DiagSelection;
             try
             {
-                if (option != null && fSelection != null)
+                if (option != null && selection != null)
                 {
-                    int sel = (int)fSelection.GetValue(option);
+                    int sel = selection(option);
                     if (sel >= 0 && sel < Labels.Length) return sel;
                 }
             }
@@ -81,7 +81,7 @@ internal sealed class NfExtraOption
                     : (ps[i].ParameterType.IsValueType ? Activator.CreateInstance(ps[i].ParameterType) : null);
             option = create.Invoke(null, args);
             HostOptionGate.Add(option);
-            fSelection = customOption.GetField("selection", BindingFlags.Public | BindingFlags.Instance);
+            selection = Peek.Of<int>(customOption.GetField("selection", BindingFlags.Public | BindingFlags.Instance));
             try
             {
                 var fOptions = customOption.GetField("options", BindingFlags.Public | BindingFlags.Static);
@@ -97,7 +97,7 @@ internal sealed class NfExtraOption
         catch (Exception e)
         {
             option = null;
-            fSelection = null;
+            selection = null;
             NightfallPlugin.Logger?.LogWarning($"[Nightfall] could not register option '{Name}' ({e.Message}); it stays at '{Labels[0]}'.");
         }
     }

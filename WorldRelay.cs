@@ -49,6 +49,13 @@ public static class WorldRelay
         foreach (var e in entries.Values) e.Shot.Release();
         entries.Clear();
         live.Clear();
+        // every wrapper kept here holds its object's whole Il2Cpp graph of the old map
+        scratch.Clear();
+        rootScratch.Clear();
+        collect.Clear();
+        rendererRoot.Clear();
+        rootKind.Clear();
+        shipRoot = hudRoot = null;
         lastScan = -99f;
     }
 
@@ -61,7 +68,7 @@ public static class WorldRelay
             var v = f.View;
             foreach (var e in live)
             {
-                if (e.Root == null || !e.Root.activeInHierarchy) continue;
+                if (!e.Root.Alive() || !e.Root.IsInScene()) continue;
                 if (!Measure(e.Renderers, out var centre, out float sizeY, out float depth, out float alpha)) continue;
                 if (alpha <= 0.06f) continue;
                 float dist = Vector2.Distance(centre, v.Position);
@@ -71,7 +78,7 @@ public static class WorldRelay
                     captures--;
                     scratch.Clear();
                     foreach (var r in e.Renderers)
-                        if (r != null && r.enabled && r.sprite != null && r.color.a >= 0.06f) scratch.Add(r);
+                        if (r.Alive() && r.IsEnabled() && r.HasSprite() && r.Tint().a >= 0.06f) scratch.Add(r);
                     SpriteSnapshot.Capture(scratch, e.Shot, 128f, 192, false);
                 }
                 if (!e.Shot.Valid) continue;
@@ -110,7 +117,7 @@ public static class WorldRelay
 
     internal static string DiagState(GameObject go)
     {
-        if (go == null) return "no object";
+        if (!go.Alive()) return "no object";
         foreach (var e in live)
             if (e.Root == go) return $"yes, snapshot {(e.Shot.Valid ? $"{e.Shot.W:F2}x{e.Shot.H:F2}" : "not taken")}";
         return $"no ({live.Count} live entries)";
@@ -148,9 +155,9 @@ public static class WorldRelay
         try
         {
             float now = Time.time;
-            shipRoot = ShipStatus.Instance != null ? ShipStatus.Instance.gameObject : null;
-            hudRoot = HudManager.Instance != null ? HudManager.Instance.transform.root.gameObject : null;
-            int shipId = shipRoot != null ? shipRoot.GetInstanceID() : 0, hudId = hudRoot != null ? hudRoot.GetInstanceID() : 0;
+            shipRoot = ShipStatus.Instance.Alive() ? ShipStatus.Instance.gameObject : null;
+            hudRoot = HudManager.Instance.Alive() ? HudManager.Instance.transform.root.gameObject : null;
+            int shipId = shipRoot.Alive() ? shipRoot.GetInstanceID() : 0, hudId = hudRoot.Alive() ? hudRoot.GetInstanceID() : 0;
             rootScratch.Clear();
             rootSeen.Clear();
             var all = UnityEngine.Object.FindObjectsOfType<SpriteRenderer>();
@@ -158,7 +165,7 @@ public static class WorldRelay
             if (rendererRoot.Count > all.Length * 4 + 256) rendererRoot.Clear();
             foreach (var sr in all)
             {
-                if (sr == null) continue;
+                if (!sr.Alive()) continue;
                 var ptr = sr.Pointer;
                 if (!rendererRoot.TryGetValue(ptr, out var rr) || now - rr.at > RendererCacheSeconds)
                 {
@@ -172,14 +179,14 @@ public static class WorldRelay
                     }
                     rendererRoot[ptr] = rr;
                 }
-                if (rr.skip || rr.root == null || rr.rootId == shipId || rr.rootId == hudId) continue;
+                if (rr.skip || !rr.root.Alive() || rr.rootId == shipId || rr.rootId == hudId) continue;
                 if (!rootSeen.Add(rr.rootId)) continue;
                 rootScratch.Add(rr.root);
             }
             seen.Clear();
             foreach (var go in rootScratch)
             {
-                if (go == null || !go.activeInHierarchy) continue;
+                if (!go.Alive() || !go.IsInScene()) continue;
                 int id = go.GetInstanceID();
                 if (!rootKind.TryGetValue(id, out var rk) || now - rk.at > RootCacheSeconds)
                 {
@@ -200,7 +207,7 @@ public static class WorldRelay
             if (entries.Count > MaxRelayed * 3)
             {
                 var dead = new List<int>();
-                foreach (var kv in entries) if (!seen.Contains(kv.Key) || kv.Value.Root == null) dead.Add(kv.Key);
+                foreach (var kv in entries) if (!seen.Contains(kv.Key) || !kv.Value.Root.Alive()) dead.Add(kv.Key);
                 foreach (var k in dead) { entries[k].Shot.Release(); entries.Remove(k); }
             }
         }
@@ -210,10 +217,10 @@ public static class WorldRelay
     /// Roots Nightfall draws itself (players, bodies, pets), cameras and its own objects are not relayed.
     private static bool IsRelayableKind(GameObject go)
     {
-        if (go.GetComponent<Camera>() != null) return false;
-        if (go.GetComponent<PlayerControl>() != null) return false;
-        if (go.GetComponent<DeadBody>() != null) return false;
-        if (go.GetComponent<PetBehaviour>() != null) return false;
+        if (go.GetComponent<Camera>().Alive()) return false;
+        if (go.GetComponent<PlayerControl>().Alive()) return false;
+        if (go.GetComponent<DeadBody>().Alive()) return false;
+        if (go.GetComponent<PetBehaviour>().Alive()) return false;
         string n = go.name;
         return !(n == "NightfallScreen" || n == "NightfallSnapshotCam" || n == "Arrow");
     }
@@ -227,11 +234,11 @@ public static class WorldRelay
         {
             foreach (var r in go.GetComponentsInChildren<SpriteRenderer>(false))
             {
-                if (r == null) continue;
+                if (!r.Alive()) continue;
                 int l = r.gameObject.layer;
                 if (l == 5 || l == 15 || l == SpriteSnapshot.IsolationLayer) continue;
                 collect.Add(r);
-                if (!shows && r.enabled && r.sprite != null && r.color.a >= 0.06f) shows = true;
+                if (!shows && r.IsEnabled() && r.HasSprite() && r.Tint().a >= 0.06f) shows = true;
             }
         }
         catch { }
@@ -250,12 +257,12 @@ public static class WorldRelay
             for (int i = 0; i < renderers.Count; i++)
             {
                 var r = renderers[i];
-                if (r == null || !r.enabled || r.sprite == null) continue;
-                float a = r.color.a;
+                if (!r.Alive() || !r.IsEnabled() || !r.HasSprite()) continue;
+                float a = r.Tint().a;
                 if (a < 0.06f) continue;
-                if (!any) { b = r.bounds; any = true; } else b.Encapsulate(r.bounds);
+                if (!any) { b = r.Box(); any = true; } else b.Encapsulate(r.Box());
                 if (a > maxA) maxA = a;
-                sumZ += r.transform.position.z;
+                sumZ += r.Pos().z;
                 n++;
             }
             if (!any || n == 0) return false;

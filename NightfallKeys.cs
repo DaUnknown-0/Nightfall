@@ -200,6 +200,10 @@ public static class NightfallKeys
     private static bool resolved, unavailable;
     private static Type customButtonType;
     private static FieldInfo fButtons, fHotkey, fActionButton, fHasButton, fShowText, fButtonText;
+    // The two fields the walk below reads for every button, without a box per read. Null when TOR's types differ; then
+    // the FieldInfos above are used.
+    private static HarmonyLib.AccessTools.FieldRef<object, KeyCode?> hotkeyOf;
+    private static HarmonyLib.AccessTools.FieldRef<object, Func<bool>> hasButtonOf;
 
     /// Button instance -> the name of the static field that holds it. Rebuilt whenever the button
     /// list is replaced, which HudManager.Start does once per round.
@@ -591,6 +595,8 @@ public static class NightfallKeys
         fShowText = customButtonType.GetField("showButtonText", Any);
         fButtonText = customButtonType.GetField("buttonText", Any);
 
+        hotkeyOf = Peek.Of<KeyCode?>(fHotkey);
+        hasButtonOf = Peek.Of<Func<bool>>(fHasButton);
         if (fButtons == null || fHotkey == null || fActionButton == null || fHasButton == null)
         {
             unavailable = true;
@@ -625,9 +631,56 @@ public static class NightfallKeys
     /// the ~35 fields that genuinely exist: plain CustomButton fields, Copycat's
     /// `Dictionary<Ability, CustomButton>`, PoltergeistFx's `HashSet<CustomButton>` and
     /// `Dictionary<CustomButton, float>`, and `CustomButton.buttons` itself (`List<CustomButton>`).
+    ///
+    /// The sweep itself (every field of every type of every mod) runs once: which fields can hold a
+    /// button does not change, only their values do. It is repeated when another assembly was loaded.
+    private static readonly List<FieldInfo> buttonFields = new();
+    private static int sweptAssemblies = -1;
+
     private static void MapNames(IList list)
     {
+        SweepFields();
+        foreach (var f in buttonFields)
+        {
+            var t = f.DeclaringType;
+            try
+            {
+                if (f.FieldType == customButtonType)
+                {
+                    var v = f.GetValue(null);
+                    if (v != null) names[v] = $"{t.Name}.{f.Name}";
+                }
+                else if (typeof(IEnumerable).IsAssignableFrom(f.FieldType)
+                         && f.FieldType != typeof(string))
+                {
+                    if (f.GetValue(null) is not IEnumerable seq) continue;
+                    int i = 0;
+                    foreach (var item in seq)
+                    {
+                        object v = item;
+                        // A dictionary yields KeyValuePair; the button is its Value.
+                        var vt = v?.GetType();
+                        if (vt != null && vt.IsGenericType
+                            && vt.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
+                            v = vt.GetProperty("Value")?.GetValue(item);
+                        if (v != null && customButtonType.IsInstanceOfType(v)
+                            && !names.ContainsKey(v))
+                            names[v] = $"{t.Name}.{f.Name}#{i}";
+                        i++;
+                    }
+                }
+            }
+            catch { }
+        }
+    }
+
+    private static void SweepFields()
+    {
         const BindingFlags St = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+        int loaded = AppDomain.CurrentDomain.GetAssemblies().Length;
+        if (loaded == sweptAssemblies) return;
+        sweptAssemblies = loaded;
+        buttonFields.Clear();
         var torName = customButtonType.Assembly.GetName().Name;
 
         foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
@@ -658,37 +711,7 @@ public static class NightfallKeys
                 FieldInfo[] fields;
                 try { fields = t.GetFields(St); } catch { continue; }
                 foreach (var f in fields)
-                {
-                    if (!MayHoldButton(f.FieldType)) continue;
-                    try
-                    {
-                        if (f.FieldType == customButtonType)
-                        {
-                            var v = f.GetValue(null);
-                            if (v != null) names[v] = $"{t.Name}.{f.Name}";
-                        }
-                        else if (typeof(IEnumerable).IsAssignableFrom(f.FieldType)
-                                 && f.FieldType != typeof(string))
-                        {
-                            if (f.GetValue(null) is not IEnumerable seq) continue;
-                            int i = 0;
-                            foreach (var item in seq)
-                            {
-                                object v = item;
-                                // A dictionary yields KeyValuePair; the button is its Value.
-                                var vt = v?.GetType();
-                                if (vt != null && vt.IsGenericType
-                                    && vt.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
-                                    v = vt.GetProperty("Value")?.GetValue(item);
-                                if (v != null && customButtonType.IsInstanceOfType(v)
-                                    && !names.ContainsKey(v))
-                                    names[v] = $"{t.Name}.{f.Name}#{i}";
-                                i++;
-                            }
-                        }
-                    }
-                    catch { }
-                }
+                    if (MayHoldButton(f.FieldType)) buttonFields.Add(f);
             }
         }
     }
@@ -743,15 +766,15 @@ public static class NightfallKeys
     {
         try
         {
-            if (fHasButton.GetValue(button) is not Func<bool> has) return false;
-            return has();
+            var has = hasButtonOf != null ? hasButtonOf(button) : fHasButton.GetValue(button) as Func<bool>;
+            return has != null && has();
         }
         catch { return false; }
     }
 
     private static KeyCode? Read(object button)
     {
-        try { return (KeyCode?)fHotkey.GetValue(button); }
+        try { return hotkeyOf != null ? hotkeyOf(button) : (KeyCode?)fHotkey.GetValue(button); }
         catch { return null; }
     }
 
@@ -764,12 +787,13 @@ public static class NightfallKeys
             // with no change in button-list length) can overwrite `hotkey` for the Q/F/G/H
             // originals at any time, so a cache of "the last key WE wrote" would go stale without
             // Nightfall ever finding out. Assign() runs at most 4x/s, so this readback is cheap.
-            var cur = (KeyCode?)fHotkey.GetValue(button);
+            var cur = hotkeyOf != null ? hotkeyOf(button) : (KeyCode?)fHotkey.GetValue(button);
             if (cur.HasValue && cur.Value == key) return;
             // `hotkey` only. `originalHotkey` stays untouched, so TOR's own re-binding to the Among
             // Us kill/ability keys at the start of every round keeps doing its job - it simply runs
             // before this does, every frame, and loses the last word where it has to.
-            fHotkey.SetValue(button, key);
+            if (hotkeyOf != null) hotkeyOf(button) = key;
+            else fHotkey.SetValue(button, key);
         }
         catch { }
     }

@@ -81,20 +81,20 @@ internal static class NightfallTorches
         if (!On) { LastDrawn = 0; return; }
         bool beyond = BeyondSight.Selection == 1;
         var me = PlayerControl.LocalPlayer;
-        if (me == null) return;
+        if (!me.Alive()) return;
         var v = f.View;
         var wolf = NightfallState.WolfFormActive() ? NightfallState.TheWerewolf() : null;
         var glow = NfProc.Glow();
         float reach = f.FogEnd + 3f;
-        foreach (var p in PlayerControl.AllPlayerControls)
+        foreach (var p in Engine.Everyone)
         {
             try
             {
-                if (p == null || p.Data == null || p.PlayerId == me.PlayerId) continue;
-                if (p.Data.IsDead || p.Data.Disconnected || p.inVent) continue;
-                if (wolf != null && p.PlayerId == wolf.PlayerId) continue;
+                if (!p.Alive() || !p.Info().Alive() || p.PlayerId == me.PlayerId) continue;
+                if (p.Info().IsDead || p.Info().Disconnected || p.inVent) continue;
+                if (wolf.Alive() && p.PlayerId == wolf.PlayerId) continue;
                 if (!NightfallView.IsVisible(p)) continue;
-                var pos = p.GetTruePosition();
+                Vector2 pos = p.TruePos();
                 if (Vector2.Distance(pos, v.Position) > reach) continue;
                 float facing = NightfallView.FacingOf(p.PlayerId);
                 if (float.IsNaN(facing)) continue;
@@ -103,7 +103,7 @@ internal static class NightfallTorches
                 try
                 {
                     var hit = Physics2D.Raycast(pos, dir, free, NfLight.WallMask);
-                    if (hit.collider != null) free = hit.distance;
+                    if (hit.collider.Alive()) free = hit.distance;
                 }
                 catch { }
                 if (!perPlayer.TryGetValue(p.PlayerId, out var pair))

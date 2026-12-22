@@ -32,15 +32,6 @@ internal static class SurveillanceGuard
 
     public static void Tick()
     {
-        var mg = Minigame.Instance;
-        if (mg == null)
-        {
-            lastInstance = IntPtr.Zero;
-            return;
-        }
-        if (mg.TryCast<SurveillanceMinigame>() == null && mg.TryCast<PlanetSurveillanceMinigame>() == null
-            && mg.TryCast<FungleSurveillanceMinigame>() == null)
-            return;
         // Only while the first-person view is up: the masks used to be cut for every Nightfall user, which
         // also hid whatever else the game draws on layer 1 from their camera feeds (audit 21.10.). Turning
         // the view on with the cameras open is caught too, the scan simply starts then.
@@ -49,6 +40,15 @@ internal static class SurveillanceGuard
             lastInstance = IntPtr.Zero;
             return;
         }
+        var mg = Minigame.Instance;
+        if (!mg.Alive())
+        {
+            lastInstance = IntPtr.Zero;
+            return;
+        }
+        if (!mg.TryCast<SurveillanceMinigame>().Alive() && !mg.TryCast<PlanetSurveillanceMinigame>().Alive()
+            && !mg.TryCast<FungleSurveillanceMinigame>().Alive())
+            return;
         // The cameras are created inside Begin, after Minigame.Instance is set; look again for a
         // few frames so none created late is missed, then leave the minigame alone.
         if (mg.Pointer != lastInstance)
@@ -62,7 +62,7 @@ internal static class SurveillanceGuard
         if (cams == null) return;
         foreach (var cam in cams)
         {
-            if (cam == null) continue;
+            if (!cam.Alive()) continue;
             int have = cam.cullingMask;
             int want = have & ~HiddenLayers;
             if (want == have) continue;

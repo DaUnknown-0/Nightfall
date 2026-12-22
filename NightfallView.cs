@@ -63,7 +63,15 @@ public static class NightfallView
     /// Starts reading the package early, so the view does not wait for it when it is wanted.
     public static bool Prebuild()
     {
-        try { NfWorld.Prepare(); return NfWorld.Ready; }
+        try
+        {
+            NfWorld.Prepare();
+            if (!NfWorld.Ready) return false;
+            // the light geometry too, or the first frame of the view builds it
+            NfLight.TorchMesh();
+            NfLight.SpillMesh();
+            return true;
+        }
         catch (Exception e) { NightfallPlugin.Logger?.LogError($"[Nightfall] Prebuild failed: {e}"); return false; }
     }
 
@@ -80,7 +88,7 @@ public static class NightfallView
             }
             NfWorld.Prepare();
             if (!NfWorld.Ready) return;
-            if (Camera.main == null) return;
+            if (!Camera.main.Alive()) return;
             NightfallRides.Discover();
             // the light geometry once now, not in the first frame of the view
             NfLight.TorchMesh();
@@ -127,6 +135,7 @@ public static class NightfallView
         NfWorld.Reset();
         // the frame and light targets are screen-sized: given back with the map, made again on demand
         NfRenderer.Dispose();
+        NfLight.Release();
         NightfallRides.Clear();
         NightfallFlares.Reset();
         NightfallTorches.Clear();
@@ -168,7 +177,7 @@ public static class NightfallView
             for (int i = 0; i < cachedArrows.Count; i++)
             {
                 var ab = cachedArrows[i];
-                if (ab == null) continue;
+                if (!ab.Alive()) continue;
                 var go = ab.gameObject;
                 if (go.layer != HiddenArrowLayer)
                 {
@@ -176,10 +185,10 @@ public static class NightfallView
                     go.layer = HiddenArrowLayer;
                 }
                 var img = ab.image;
-                if (img == null || !img.enabled || !go.activeInHierarchy) continue;
-                var c = img.color;
+                if (!img.Alive() || !img.IsEnabled() || !go.IsInScene()) continue;
+                Color c = img.Tint();
                 if (c.a < 0.1f) continue;
-                var t = ab.target;
+                Vector3 t = ab.target;
                 arrowMarkers.Add((new Vector2(t.x, t.y), new Color(c.r, c.g, c.b, 1f)));
             }
         }
@@ -188,7 +197,7 @@ public static class NightfallView
 
     private static void RestoreArrows()
     {
-        foreach (var kv in hiddenArrows.Values) { try { if (kv.go != null) kv.go.layer = kv.layer; } catch { } }
+        foreach (var kv in hiddenArrows.Values) { try { if (kv.go.Alive()) kv.go.layer = kv.layer; } catch { } }
         hiddenArrows.Clear();
         arrowMarkers.Clear();
     }
@@ -199,7 +208,7 @@ public static class NightfallView
     // ================================================================================
     private static void HideWorld(Camera cam)
     {
-        if (cam == null) return;
+        if (!cam.Alive()) return;
         const int want = 1 << 1;
         int have = cam.cullingMask;
         if (have == want) return;
@@ -214,7 +223,7 @@ public static class NightfallView
     private static void RestoreWorld()
     {
         if (savedCullingMask == int.MinValue) return;
-        try { var cam = Camera.main; if (cam != null) cam.cullingMask = savedCullingMask; } catch { }
+        try { var cam = Camera.main; if (cam.Alive()) cam.cullingMask = savedCullingMask; } catch { }
         savedCullingMask = int.MinValue;
     }
 
@@ -226,12 +235,14 @@ public static class NightfallView
         if (!IsActive) return;
         try
         {
+            NfLight.BeginFrame();
             var cam = Camera.main;
-            if (cam == null) return;
+            if (!cam.Alive()) return;
 
             // Inside a vent the game's own picture comes back: the vent-to-vent buttons are world
             // colliders placed for the top-down camera, and nobody can see or reach a player in a vent.
-            if (PlayerControl.LocalPlayer != null && PlayerControl.LocalPlayer.inVent)
+            var me = PlayerControl.LocalPlayer;
+            if (me.Alive() && me.inVent)
             {
                 RestoreWorld();
                 RestoreArrows();
@@ -268,6 +279,7 @@ public static class NightfallView
             NightfallPlugin.Logger?.LogError($"[Nightfall] Tick failed: {e}");
             Deactivate();
         }
+        finally { NfLight.EndFrame(); }
     }
 
     // ================================================================================
@@ -295,19 +307,20 @@ public static class NightfallView
     {
         figures.Clear();
         var me = PlayerControl.LocalPlayer;
-        if (me == null) return;
+        if (!me.Alive()) return;
         var v = f.View;
         var wolf = NightfallState.WolfFormActive() ? NightfallState.TheWerewolf() : null;
-        byte? wolfId = wolf != null ? wolf.PlayerId : (byte?)null;
+        byte? wolfId = wolf.Alive() ? wolf.PlayerId : (byte?)null;
         AvatarCapture.BeginFrame();
 
-        foreach (var p in PlayerControl.AllPlayerControls)
+        foreach (var p in Engine.Everyone)
         {
-            if (p == null || p.Data == null) continue;
-            if (p.PlayerId == me.PlayerId || p.Data.Disconnected || p.Data.IsDead) continue;
+            if (!p.Alive() || p.PlayerId == me.PlayerId) continue;
+            var info = p.Info();
+            if (!info.Alive() || info.Disconnected || info.IsDead) continue;
             // Hidden by an ability (Shade, Scout, Illusionist): hidden here too, or this is a wallhack.
             if (!IsVisible(p)) continue;
-            var pos = p.GetTruePosition();
+            Vector2 pos = p.TruePos();
             bool isWolf = wolfId.HasValue && p.PlayerId == wolfId.Value;
             float facing = TrackFacing(p, pos);
             float ground = GroundForFigure(pos);
@@ -315,7 +328,6 @@ public static class NightfallView
 
             var shot = AvatarCapture.For(p, Vector2.Distance(pos, v.Position));
             bool left = ScreenLeft(p.PlayerId, facing, v.Heading);
-            var tint = ColorOf(p);
             var bbd = new Billboard
             {
                 Position = pos,
@@ -337,7 +349,7 @@ public static class NightfallView
                 bbd.Height = isWolf ? 1.15f : 0.78f;
                 bbd.Width = bbd.Height * 0.66f;
                 bbd.FlipX = left;
-                bbd.Tint = isWolf ? new Color(0.35f, 0.25f, 0.2f) : tint;
+                bbd.Tint = isWolf ? new Color(0.35f, 0.25f, 0.2f) : ColorOf(p);
             }
             bbd.Tint = Shade(bbd.Tint, f, light, fogF, v.PredatorVision);
             figures.Add(bbd);
@@ -385,8 +397,8 @@ public static class NightfallView
             }
             foreach (var body in cachedBodies)
             {
-                if (body == null) continue;
-                var bp = body.TruePosition;
+                if (!body.Alive()) continue;
+                Vector2 bp = body.TruePosition;
                 float g = GroundForFigure(bp);
                 if (!PersonVisible(f, bp, g, out var light, out float fogF)) continue;
                 var shot = AvatarCapture.ForBody(body, Vector2.Distance(bp, v.Position));
@@ -487,7 +499,7 @@ public static class NightfallView
     /// while in a vent, plus a ring over what the use button would use right now.
     private static void CollectMarkers(PlayerControl me, in NfRenderer.Frame f)
     {
-        var myPos = me.GetTruePosition();
+        Vector2 myPos = me.TruePos();
         var tex = NfProc.Marker();
         foreach (var (target, color) in arrowMarkers)
         {
@@ -508,9 +520,9 @@ public static class NightfallView
             if (u != null)
             {
                 var mb = u.TryCast<MonoBehaviour>();
-                if (mb != null)
+                if (mb.Alive())
                 {
-                    var up = (Vector2)mb.transform.position;
+                    var up = (Vector2)mb.Pos();
                     if (Vector2.Distance(up, myPos) < 3f && !NfLight.Blocked(myPos, up))
                         figures.Add(new Billboard
                         {
@@ -523,13 +535,13 @@ public static class NightfallView
         catch { }
         try
         {
-            if (me.inVent && Vent.currentVent != null)
+            if (me.inVent && Vent.currentVent.Alive())
             {
                 var cur = Vent.currentVent;
                 foreach (var nb in new[] { cur.Left, cur.Right, cur.Center })
                 {
-                    if (nb == null) continue;
-                    var vp = (Vector2)nb.transform.position;
+                    if (!nb.Alive()) continue;
+                    var vp = (Vector2)nb.Pos();
                     figures.Add(new Billboard
                     {
                         Position = vp, Base = GroundForFigure(vp) + 0.25f, Height = 0.3f, Width = 0.15f,
@@ -546,9 +558,9 @@ public static class NightfallView
         try
         {
             var body = p.cosmetics?.currentBodySprite?.BodySprite;
-            if (body == null) return true;
-            if (!body.enabled) return false;
-            return body.color.a > 0.15f;
+            if (!body.Alive()) return true;
+            if (!body.IsEnabled()) return false;
+            return body.Tint().a > 0.15f;
         }
         catch { return true; }
     }
@@ -584,7 +596,7 @@ public static class NightfallView
         }
         else
         {
-            try { facing = p.cosmetics.currentBodySprite.BodySprite.flipX ? NfMath.Pi : 0f; } catch { }
+            try { facing = p.cosmetics.currentBodySprite.BodySprite.FlipX() ? NfMath.Pi : 0f; } catch { }
             facings[id] = facing;
             lastPos[id] = pos;
         }
@@ -610,16 +622,16 @@ public static class NightfallView
         try
         {
             var mat = p.cosmetics?.currentBodySprite?.BodySprite?.material;
-            if (mat != null && mat.HasProperty(BodyColorId))
+            if (mat.Alive() && mat.HasProperty(BodyColorId))
             {
-                var mc = mat.GetColor(BodyColorId);
+                Color mc = mat.GetColor(BodyColorId);
                 if (mc.a > 0.01f) return new Color(mc.r, mc.g, mc.b, 1f);
             }
         }
         catch { }
         try
         {
-            int id = (p.CurrentOutfit ?? p.Data.DefaultOutfit).ColorId;
+            int id = (p.CurrentOutfit ?? p.Info().DefaultOutfit).ColorId;
             var arr = Palette.PlayerColors;
             if (id >= 0 && id < arr.Length) { var c = arr[id]; return new Color(c.r, c.g, c.b, 1f); }
         }

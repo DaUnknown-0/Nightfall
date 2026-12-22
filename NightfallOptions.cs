@@ -74,7 +74,7 @@ public static class NightfallOptions
     public static ConfigEntry<Mode> LocalMode { get; private set; }
 
     private static object option;              // TheOtherRoles.CustomOption instance
-    private static FieldInfo fSelection;
+    private static HarmonyLib.AccessTools.FieldRef<object, int> selection;
     private static bool tried;
     /// How many times TryRegister has been called while still waiting for TOR. See the cap in
     /// TryRegister for why this exists (AUDIT-2026-09-03).
@@ -97,9 +97,9 @@ public static class NightfallOptions
         {
             try
             {
-                if (option != null && fSelection != null)
+                if (option != null && selection != null)
                 {
-                    int sel = (int)fSelection.GetValue(option);
+                    int sel = selection(option);
                     if (sel >= 0 && sel < Labels.Length) return (Mode)sel;
                 }
             }
@@ -179,10 +179,10 @@ public static class NightfallOptions
 
             option = create.Invoke(null, args);
             HostOptionGate.Add(option);
-            fSelection = customOption.GetField("selection",
-                BindingFlags.Public | BindingFlags.Instance);
+            selection = Peek.Of<int>(customOption.GetField("selection",
+                BindingFlags.Public | BindingFlags.Instance));
 
-            if (option == null || fSelection == null)
+            if (option == null || selection == null)
                 throw new MissingMemberException("CustomOption.selection");
 
             MoveToEndOfOptionList(customOption);
@@ -193,7 +193,7 @@ public static class NightfallOptions
         catch (Exception e)
         {
             option = null;
-            fSelection = null;
+            selection = null;
             NightfallPlugin.Logger?.LogWarning(
                 $"[Nightfall] Could not register the 3D Mode option with The Other Roles "
                 + $"({e.Message}). Falling back to the local config entry, which is NOT shared "

@@ -27,6 +27,9 @@ internal sealed class GpuPrim
     public MatData Mat;
     public Texture Tex;
     public Texture EmTex;       // baked glow of the self-lit parts, or null
+    /// Materials of NfShaders for this part, looked up at its first draw. The world and the materials of its
+    /// textures go together (NfWorld.Reset).
+    public Material SurfaceMat, SpriteMat, EmMat;
     public int Door = -1;       // index into NfWorld.Doors
     public int Anim = -1;       // index into Pack.Anims
     public bool Ride;           // ride_ node: follows the game's moving platform
@@ -195,11 +198,27 @@ internal static class NfWorld
 
     private static string loggedKeys;
 
-    /// Package key for the map being played: a vanilla or Atlas map key, a variant key, or null.
+    private static IntPtr keyShip;
+    private static string keyValue;
+    private static long keyAt = long.MinValue;
+    private const int KeyMs = 250;
+
+    /// Package key for the map being played: a vanilla or Atlas map key, a variant key, or null. Asked several
+    /// times a frame; worked out again four times a second and at once on a new map.
     public static string PackKeyForCurrentMap()
     {
         var ship = ShipStatus.Instance;
-        if (ship == null) return null;
+        if (!ship.Alive()) { keyShip = IntPtr.Zero; return null; }
+        long now = Environment.TickCount64;
+        if (ship.Pointer == keyShip && now - keyAt < KeyMs) return keyValue;
+        keyValue = FindPackKey(ship);
+        keyShip = ship.Pointer;
+        keyAt = now;
+        return keyValue;
+    }
+
+    private static string FindPackKey(ShipStatus ship)
+    {
         string atlas = AtlasActiveKey();
         if (!string.IsNullOrEmpty(atlas))
         {
@@ -232,7 +251,25 @@ internal static class NfWorld
     {
         string key = PackKeyForCurrentMap();
         if (key == null) return "";
-        if (Ready && Pack.Key == key) return key + ":" + Pack.Sha.Substring(0, 12);
+        if (Ready && Pack.Key == key)
+        {
+            if (!ReferenceEquals(Pack, idPack)) { idPack = Pack; idReady = key + ":" + Pack.Sha.Substring(0, 12); }
+            return idReady;
+        }
+        // no package loaded: the file is looked at again twice a second, not every frame
+        long now = Environment.TickCount64;
+        if (key == idKey && now - idAt < 500) return idFile;
+        idFile = FileIdentity(key);
+        idKey = key;
+        idAt = now;
+        return idFile;
+    }
+    private static PackData idPack;
+    private static string idReady, idKey, idFile;
+    private static long idAt;
+
+    private static string FileIdentity(string key)
+    {
         string path = Nf2Package.PathFor(key);
         if (path == null) return "";
         try
@@ -318,11 +355,11 @@ internal static class NfWorld
             {
                 var mesh = new Mesh { name = "nf_" + d.Node };
                 if (d.Pos.Length > 65535) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-                mesh.vertices = d.Pos;
-                mesh.normals = d.Nrm;
-                mesh.uv = d.Uv;
-                if (d.Col != null) mesh.colors = d.Col;
-                mesh.triangles = d.Idx;
+                // no normals: none of the shaders used here (NfShaders) reads them
+                mesh.vertices = d.Pos.ToIl2Cpp();
+                mesh.uv = d.Uv.ToIl2Cpp();
+                if (d.Col != null) mesh.colors = d.Col.ToIl2Cpp();
+                mesh.triangles = d.Idx.ToIl2Cpp();
                 mesh.RecalculateBounds();
                 mesh.UploadMeshData(true);
                 var mat = p.Mats[d.Mat];
@@ -338,7 +375,7 @@ internal static class NfWorld
                     gp.Door = Doors.FindIndex(x => x.Meta.Node == d.Group);
                     gp.Anim = p.Anims.FindIndex(x => x.Node == d.Group);
                     gp.Ride = d.Group.StartsWith("ride_");
-                    if (gp.Ride) gp.Bounds.Expand(new Vector3(30f, 2f, 30f));
+                    if (gp.Ride) gp.Bounds.extents += new Vector3(15f, 1f, 15f);
                     if (gp.Door >= 0)
                     {
                         var s = Doors[gp.Door].Meta.Slide;
@@ -353,7 +390,7 @@ internal static class NfWorld
                     }
                 }
                 // free the managed copies, the GPU has them now
-                d.Pos = null; d.Nrm = null; d.Uv = null; d.Col = null; d.Idx = null;
+                d.Pos = null; d.Uv = null; d.Col = null; d.Idx = null;
                 Prims.Add(gp);
             }
             FallbackDoors(p, gameDoors);
@@ -398,7 +435,8 @@ internal static class NfWorld
             Lamps.Add(new NfLamp { Pos = l.Pos, Radius = Mathf.Clamp(l.Radius * 0.75f, 1f, 6f), Strength = lum, Flicker = l.Flicker, FromMeta = true });
         }
         var cells = new Dictionary<(int, int, int), (Vector3 sum, float area)>();
-        foreach (var d in p.Prims)
+        // baked glow in the package: its light is in there already, nothing is derived
+        if (!HasEmission) foreach (var d in p.Prims)
         {
             var mat = p.Mats[d.Mat];
             if (mat.Kind == MatKind.Lit || d.Group != null || d.Pos == null || d.Idx == null) continue;
@@ -423,7 +461,6 @@ internal static class NfWorld
             }
         }
         var derived = new List<NfLamp>();
-        if (HasEmission) cells.Clear();
         foreach (var kv in cells)
         {
             float area = kv.Value.area;
@@ -518,11 +555,11 @@ internal static class NfWorld
         listed.Clear();
         void Add(SomeKindaDoor d)
         {
-            if (d != null && seen.Add(d.Pointer)) list.Add(d);
+            if (d.Alive() && seen.Add(d.Pointer)) list.Add(d);
         }
         var ship = ShipStatus.Instance;
-        if (ship == null) return list;
-        try { foreach (var g in ship.AllDoors) { Add(g); if (g != null) listed.Add(g.Pointer); } }
+        if (!ship.Alive()) return list;
+        try { foreach (var g in ship.AllDoors) { Add(g); if (g.Alive()) listed.Add(g.Pointer); } }
         catch (Exception e) { NightfallPlugin.Logger?.LogWarning($"[Nightfall] door list failed: {e.Message}"); }
         try
         {
@@ -530,7 +567,7 @@ internal static class NfWorld
             {
                 DeconSystem ds = null;
                 try { ds = kv.Value?.TryCast<DeconSystem>(); } catch { }
-                if (ds == null) continue;
+                if (!ds.Alive()) continue;
                 Add(ds.UpperDoor);
                 Add(ds.LowerDoor);
             }
@@ -553,8 +590,8 @@ internal static class NfWorld
                 float best = 2f;
                 foreach (var g in all)
                 {
-                    if (g == null) continue;
-                    var gp = g.transform.position;
+                    if (!g.Alive()) continue;
+                    Vector3 gp = g.Pos();
                     float dist = Vector2.Distance(new Vector2(gp.x, gp.y), d.Meta.Game);
                     if (dist < best) { best = dist; Attach(d, g); }
                 }
@@ -570,7 +607,7 @@ internal static class NfWorld
         d.Openable = null;
         d.Solid = null;
         try { d.Openable = g.TryCast<OpenableDoor>(); } catch { }
-        if (d.Openable == null) d.Solid = SolidOf(g);
+        if (!d.Openable.Alive()) d.Solid = SolidOf(g);
     }
 
     /// The collider that blocks the way while the door is shut.
@@ -579,13 +616,13 @@ internal static class NfWorld
         try
         {
             var m = g.TryCast<ManualDoor>();
-            if (m != null && m.myCollider != null) return m.myCollider;
+            if (m.Alive() && m.myCollider.Alive()) return m.myCollider;
         }
         catch { }
         try
         {
             foreach (var c in g.GetComponentsInChildren<BoxCollider2D>(true))
-                if (c != null && !c.isTrigger) return c;
+                if (c.Alive() && !c.isTrigger) return c;
         }
         catch { }
         return null;
@@ -594,10 +631,10 @@ internal static class NfWorld
     /// Is the game's door open right now? Doors without a known state count as open (the old behaviour).
     public static bool DoorOpen(GpuDoor d)
     {
-        if (d.Game == null) return true;
+        if (!d.Game.Alive()) return true;
         if (DiagOldDoors && !d.Listed) return true;
-        if (d.Openable != null) return d.Openable.IsOpen;
-        if (d.Solid != null) return !d.Solid.enabled;
+        if (d.Openable.Alive()) return d.Openable.IsOpen;
+        if (d.Solid.Alive()) return !d.Solid.IsEnabled();
         return true;
     }
 
@@ -615,15 +652,15 @@ internal static class NfWorld
         {
             foreach (var g in all)
             {
-                if (g == null) continue;
+                if (!g.Alive()) continue;
                 bool taken = false;
-                var gp = (Vector2)g.transform.position;
+                var gp = (Vector2)g.Pos();
                 foreach (var d in Doors)
-                    if ((d.Game != null && d.Game.Pointer == g.Pointer) || Vector2.Distance(d.Meta.Game, gp) < 2.5f) { taken = true; break; }
+                    if ((d.Game.Alive() && d.Game.Pointer == g.Pointer) || Vector2.Distance(d.Meta.Game, gp) < 2.5f) { taken = true; break; }
                 if (taken) continue;
                 var col = SolidOf(g);
-                if (col == null) continue;
-                var b = col.bounds;
+                if (!col.Alive()) continue;
+                Bounds b = col.bounds;
                 var c = (Vector2)b.center;
                 float sx = b.size.x, sy = b.size.y;
                 if (sx < 0.05f || sy < 0.05f || Mathf.Max(sx, sy) > 4f) continue;
@@ -641,8 +678,8 @@ internal static class NfWorld
                 Doors.Add(gd);
                 var mesh = DoorMesh(c, alongX, len, thick, floor, floor + top);
                 var mat = new MatData { Name = "lit_door_fallback", Kind = MatKind.Lit, Mode = MatMode.Opaque };
-                var min = mesh.bounds.min; var max = mesh.bounds.max;
-                var data = new PrimData { Node = gd.Meta.Node, Group = gd.Meta.Node, Min = min, Max = max, Pivot = mesh.bounds.center };
+                Vector3 min = ((Bounds)mesh.bounds).min; Vector3 max = ((Bounds)mesh.bounds).max;
+                var data = new PrimData { Node = gd.Meta.Node, Group = gd.Meta.Node, Min = min, Max = max, Pivot = ((Bounds)mesh.bounds).center };
                 var prim = new GpuPrim { Data = data, Mesh = mesh, Mat = mat, Tex = NfProc.DoorPanel(), Door = Doors.Count - 1, Bounds = mesh.bounds };
                 prim.Bounds.Encapsulate(new Bounds(prim.Bounds.center + gd.Meta.Slide, prim.Bounds.size));
                 Prims.Add(prim);
@@ -654,8 +691,8 @@ internal static class NfWorld
         int coupled = 0, outside = 0;
         foreach (var d in Doors)
         {
-            if (d.Game != null && !d.Fallback) coupled++;
-            if (d.Game != null && !d.Listed) outside++;
+            if (d.Game.Alive() && !d.Fallback) coupled++;
+            if (d.Game.Alive() && !d.Listed) outside++;
         }
         NightfallPlugin.Logger?.LogInfo($"[Nightfall] doors: {all.Count} in the game ({listed.Count} in AllDoors), {coupled} of {p.Doors.Count} package blades coupled, "
             + $"{made} stand-in blades, {outside} blades follow a door outside AllDoors.");
@@ -683,12 +720,11 @@ internal static class NfWorld
         var nx = alongX ? new Vector3(0f, 0f, 1f) : new Vector3(1f, 0f, 0f);    // across it
         var o = new Vector3(c.x, 0f, c.y);
         float hl = len * 0.5f, ht = thick * 0.5f;
-        var pos = new List<Vector3>(24); var nrm = new List<Vector3>(24); var uv = new List<Vector2>(24); var idx = new List<int>(36);
-        void Face(Vector3 a, Vector3 b, Vector3 cc, Vector3 d, Vector3 n, Vector2 ua, Vector2 ub, Vector2 uc, Vector2 ud)
+        var pos = new List<Vector3>(24); var uv = new List<Vector2>(24); var idx = new List<int>(36);
+        void Face(Vector3 a, Vector3 b, Vector3 cc, Vector3 d, Vector2 ua, Vector2 ub, Vector2 uc, Vector2 ud)
         {
             int i = pos.Count;
             pos.Add(a); pos.Add(b); pos.Add(cc); pos.Add(d);
-            for (int k = 0; k < 4; k++) nrm.Add(n);
             uv.Add(ua); uv.Add(ub); uv.Add(uc); uv.Add(ud);
             // both windings: the blade is seen from either side and from inside the light buffer's prepass
             idx.Add(i); idx.Add(i + 1); idx.Add(i + 2); idx.Add(i); idx.Add(i + 2); idx.Add(i + 3);
@@ -696,17 +732,16 @@ internal static class NfWorld
         }
         Vector3 P(float a, float n, float h) => o + ax * a + nx * n + new Vector3(0f, h, 0f);
         // the two faces
-        Face(P(-hl, ht, y0), P(hl, ht, y0), P(hl, ht, y1), P(-hl, ht, y1), nx, new(0, 0), new(1, 0), new(1, 1), new(0, 1));
-        Face(P(hl, -ht, y0), P(-hl, -ht, y0), P(-hl, -ht, y1), P(hl, -ht, y1), -nx, new(0, 0), new(1, 0), new(1, 1), new(0, 1));
+        Face(P(-hl, ht, y0), P(hl, ht, y0), P(hl, ht, y1), P(-hl, ht, y1), new(0, 0), new(1, 0), new(1, 1), new(0, 1));
+        Face(P(hl, -ht, y0), P(-hl, -ht, y0), P(-hl, -ht, y1), P(hl, -ht, y1), new(0, 0), new(1, 0), new(1, 1), new(0, 1));
         // the two edges and the top, from the frame of the texture
-        Face(P(-hl, -ht, y0), P(-hl, ht, y0), P(-hl, ht, y1), P(-hl, -ht, y1), -ax, new(0.005f, 0), new(0.02f, 0), new(0.02f, 1), new(0.005f, 1));
-        Face(P(hl, ht, y0), P(hl, -ht, y0), P(hl, -ht, y1), P(hl, ht, y1), ax, new(0.005f, 0), new(0.02f, 0), new(0.02f, 1), new(0.005f, 1));
-        Face(P(-hl, ht, y1), P(hl, ht, y1), P(hl, -ht, y1), P(-hl, -ht, y1), Vector3.up, new(0, 0.99f), new(1, 0.99f), new(1, 1), new(0, 1));
+        Face(P(-hl, -ht, y0), P(-hl, ht, y0), P(-hl, ht, y1), P(-hl, -ht, y1), new(0.005f, 0), new(0.02f, 0), new(0.02f, 1), new(0.005f, 1));
+        Face(P(hl, ht, y0), P(hl, -ht, y0), P(hl, -ht, y1), P(hl, ht, y1), new(0.005f, 0), new(0.02f, 0), new(0.02f, 1), new(0.005f, 1));
+        Face(P(-hl, ht, y1), P(hl, ht, y1), P(hl, -ht, y1), P(-hl, -ht, y1), new(0, 0.99f), new(1, 0.99f), new(1, 1), new(0, 1));
         var mesh = new Mesh { name = "nf_door_fallback" };
-        mesh.vertices = pos.ToArray();
-        mesh.normals = nrm.ToArray();
-        mesh.uv = uv.ToArray();
-        mesh.triangles = idx.ToArray();
+        mesh.vertices = pos.ToArray().ToIl2Cpp();
+        mesh.uv = uv.ToArray().ToIl2Cpp();
+        mesh.triangles = idx.ToArray().ToIl2Cpp();
         mesh.RecalculateBounds();
         mesh.UploadMeshData(true);
         return mesh;
@@ -727,6 +762,7 @@ internal static class NfWorld
     public static Matrix4x4 MatrixOf(GpuPrim p, float time)
     {
         var m = Matrix4x4.identity;
+        if (!p.Ride && p.Door < 0 && p.Anim < 0) return m;
         if (p.Ride) m = Matrix4x4.Translate(NightfallRides.PlatformOffset());
         if (p.Door >= 0)
         {
@@ -776,14 +812,15 @@ internal static class NfWorld
     {
         Ready = false;
         Visible = false;
-        foreach (var p in Prims) { try { if (p.Mesh != null) UnityEngine.Object.Destroy(p.Mesh); } catch { } }
+        foreach (var p in Prims) { try { if (p.Mesh.Alive()) UnityEngine.Object.Destroy(p.Mesh); } catch { } }
         Prims.Clear();
-        foreach (var t in textures) { try { if (t != null) UnityEngine.Object.Destroy(t); } catch { } }
+        foreach (var t in textures) { try { if (t.Alive()) UnityEngine.Object.Destroy(t); } catch { } }
         textures.Clear();
         Doors.Clear();
         Lamps.Clear();
         NfShaders.ReleaseTextureMaterials();
         Pack = null;
+        idPack = null;
         loaded = null;
         wantKey = null;
         nextRetry = 0f;

@@ -15,14 +15,15 @@ namespace Nightfall;
 
 internal static class NfProc
 {
-    private static Mesh quad, fullscreen, billboard, sky, torch, lens, claws, vignette;
-    private static string skyKind;
+    private static Mesh quad, fullscreen, billboard, torch, lens, claws, vignette;
+    /// One dome per kind: the beast's view swaps the map's sky for "night" and back.
+    private static readonly Dictionary<string, Mesh> skies = new();
     private static Texture2D marker, glow, crew;
 
     /// Clip-space quad covering the screen (drawn with identity matrices).
     public static Mesh Fullscreen()
     {
-        if (fullscreen != null) return fullscreen;
+        if (fullscreen.Alive()) return fullscreen;
         fullscreen = NfLight.Rebuild(null, "nf_full",
             new List<Vector3> { new(-1, -1, 0.5f), new(1, -1, 0.5f), new(1, 1, 0.5f), new(-1, 1, 0.5f) },
             new List<Color> { Color.white, Color.white, Color.white, Color.white },
@@ -34,7 +35,7 @@ internal static class NfProc
     /// Unit quad, foot point at the bottom centre, for figures.
     public static Mesh Billboard()
     {
-        if (billboard != null) return billboard;
+        if (billboard.Alive()) return billboard;
         billboard = NfLight.Rebuild(null, "nf_bb",
             new List<Vector3> { new(-0.5f, 0, 0), new(0.5f, 0, 0), new(0.5f, 1, 0), new(-0.5f, 1, 0) },
             new List<Color> { Color.white, Color.white, Color.white, Color.white },
@@ -47,7 +48,7 @@ internal static class NfProc
     /// Display quad for the main camera (local units, scaled to the camera every frame).
     public static Mesh Quad()
     {
-        if (quad != null) return quad;
+        if (quad.Alive()) return quad;
         quad = NfLight.Rebuild(null, "nf_quad",
             new List<Vector3> { new(-0.5f, -0.5f, 0), new(0.5f, -0.5f, 0), new(0.5f, 0.5f, 0), new(-0.5f, 0.5f, 0) },
             new List<Color> { Color.white, Color.white, Color.white, Color.white },
@@ -61,8 +62,7 @@ internal static class NfProc
     /// "night", "dusk", "overcast"; anything else draws no sky.
     public static Mesh Sky(string kind)
     {
-        if (sky != null && skyKind == kind) return sky;
-        skyKind = kind;
+        if (skies.TryGetValue(kind, out var sky) && sky.Alive()) return sky;
         Color zen, hor;
         int stars;
         switch (kind)
@@ -71,7 +71,7 @@ internal static class NfProc
             case "night": zen = new Color(0.01f, 0.015f, 0.05f); hor = new Color(0.07f, 0.09f, 0.16f); stars = 1300; break;
             case "dusk": zen = new Color(0.05f, 0.05f, 0.14f); hor = new Color(0.45f, 0.22f, 0.18f); stars = 300; break;
             case "overcast": zen = new Color(0.10f, 0.11f, 0.13f); hor = new Color(0.16f, 0.17f, 0.19f); stars = 0; break;
-            default: sky = null; return null;
+            default: return null;
         }
         var pos = new List<Vector3>(); var col = new List<Color>(); var idx = new List<int>();
         const float R = 300f;
@@ -137,15 +137,14 @@ internal static class NfProc
                 idx.Add(b0); idx.Add(b0 + 2); idx.Add(b0 + 3);
             }
         }
-        sky = NfLight.Rebuild(sky, "nf_sky", pos, col, idx);
-        return sky;
+        return skies[kind] = NfLight.Rebuild(sky, "nf_sky", pos, col, idx);
     }
 
     // ------------------------------------------------------------------ hand: torch
     /// The torch in view space (+Z forward, +Y up, +X right; metres). Body and head in one mesh.
     public static Mesh Torch()
     {
-        if (torch != null) return torch;
+        if (torch.Alive()) return torch;
         var pos = new List<Vector3>(); var col = new List<Color>(); var idx = new List<int>();
         var body = new Color(0.16f, 0.17f, 0.2f);
         var rim = new Color(0.55f, 0.56f, 0.6f);
@@ -164,7 +163,7 @@ internal static class NfProc
     /// The torch's glass: drawn self-lit on top of the body.
     public static Mesh Lens()
     {
-        if (lens != null) return lens;
+        if (lens.Alive()) return lens;
         var pos = new List<Vector3> { new(0, 0, 0.088f) };
         var col = new List<Color> { new(1f, 0.97f, 0.85f) };
         var idx = new List<int>();
@@ -205,7 +204,7 @@ internal static class NfProc
     /// Two clawed paws at the bottom corners, in view space.
     public static Mesh Claws()
     {
-        if (claws != null) return claws;
+        if (claws.Alive()) return claws;
         var pos = new List<Vector3>(); var col = new List<Color>(); var idx = new List<int>();
         var fur = new Color(0.13f, 0.08f, 0.06f);
         var furHi = new Color(0.30f, 0.18f, 0.12f);
@@ -258,7 +257,7 @@ internal static class NfProc
     /// Clip-space ring: transparent in the middle, its colour (alpha) at the corners.
     public static Mesh Vignette()
     {
-        if (vignette != null) return vignette;
+        if (vignette.Alive()) return vignette;
         var pos = new List<Vector3>(); var col = new List<Color>(); var idx = new List<int>();
         const int n = 24;
         for (int j = 0; j <= n; j++)
@@ -296,7 +295,7 @@ internal static class NfProc
     }
 
     /// A glowing pin: a diamond over a soft glow, white (tinted per marker).
-    public static Texture2D Marker() => marker != null ? marker : marker = MakeTex(64, 128, (u, v) =>
+    public static Texture2D Marker() => marker.Alive() ? marker : marker = MakeTex(64, 128, (u, v) =>
     {
         float dx = Mathf.Abs(u - 0.5f) * 2f, dy = Mathf.Abs(v - 0.62f) / 0.36f;
         float diamond = 1f - NfMath.Smooth(0.85f, 1f, dx + dy);
@@ -309,7 +308,7 @@ internal static class NfProc
     });
 
     /// A soft round glow (eyes, small lights).
-    public static Texture2D Glow() => glow != null ? glow : glow = MakeTex(64, 64, (u, v) =>
+    public static Texture2D Glow() => glow.Alive() ? glow : glow = MakeTex(64, 64, (u, v) =>
     {
         float d = Mathf.Sqrt((u - 0.5f) * (u - 0.5f) + (v - 0.5f) * (v - 0.5f)) * 2f;
         float a = Mathf.Pow(Mathf.Max(0f, 1f - d), 1.6f);
@@ -319,7 +318,7 @@ internal static class NfProc
 
     /// A plain crewmate (white, tinted with the player's colour) for the frames before the real
     /// picture of a player exists.
-    public static Texture2D Crew() => crew != null ? crew : crew = MakeTex(64, 96, (u, v) =>
+    public static Texture2D Crew() => crew.Alive() ? crew : crew = MakeTex(64, 96, (u, v) =>
     {
         float x = (u - 0.5f) * 2f, y = v;
         bool body = (x * x / 0.72f + Mathf.Pow(Mathf.Max(0f, y - 0.55f) / 0.42f, 2f) <= 1f && y > 0.18f && Mathf.Abs(x) < 0.85f);
@@ -334,7 +333,7 @@ internal static class NfProc
     /// The face of a stand-in door blade (NfWorld.FallbackDoors): a steel bulkhead with a framed panel, a
     /// recessed middle seam and a yellow and black warning band near the floor. u runs across the door,
     /// v up from the floor.
-    public static Texture2D DoorPanel() => doorPanel != null ? doorPanel : doorPanel = MakeTex(128, 256, (u, v) =>
+    public static Texture2D DoorPanel() => doorPanel.Alive() ? doorPanel : doorPanel = MakeTex(128, 256, (u, v) =>
     {
         var steel = new Color(0.50f, 0.55f, 0.60f, 1f);
         float edge = Mathf.Min(Mathf.Min(u, 1f - u) * 2.2f, Mathf.Min(v, 1f - v) * 4.4f);

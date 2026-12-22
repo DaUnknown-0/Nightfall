@@ -73,10 +73,19 @@ public static class NightfallControls
     /// mod family (Forgotten Fixes' meeting ping and its language toggle), and "the map is open"
     /// is a state in which nobody is walking anywhere anyway.
     public static bool InputSuspended =>
-        MeetingHud.Instance != null || ExileController.Instance != null || Minigame.Instance != null
-        || MapIsOpen || InVent || MenuOpen
-        || (HudManager.Instance != null && HudManager.Instance.Chat != null
-            && HudManager.Instance.Chat.IsOpenOrOpening);
+        MeetingHud.Instance.Alive() || ExileController.Instance.Alive() || Minigame.Instance.Alive()
+        || MapIsOpen || InVent || MenuOpen || ChatIsOpen;
+
+    private static bool ChatIsOpen
+    {
+        get
+        {
+            var hud = HudManager.Instance;
+            if (!hud.Alive()) return false;
+            var chat = hud.Chat;
+            return chat.Alive() && chat.IsOpenOrOpening;
+        }
+    }
 
     /// The game menu (Esc / gear, with TOR's and UC's pages) or a popup is open: the cursor is
     /// released and the head stops turning behind it (audit 2026-10-04: the mouse stayed captured,
@@ -94,8 +103,8 @@ public static class NightfallControls
             try
             {
                 var menu = UnityEngine.Object.FindObjectOfType<OptionsMenuBehaviour>();
-                menuOpenCached = (menu != null && menu.IsOpen)
-                                 || UnityEngine.Object.FindObjectOfType<GenericPopup>() != null;
+                menuOpenCached = (menu.Alive() && menu.IsOpen)
+                                 || UnityEngine.Object.FindObjectOfType<GenericPopup>().Alive();
             }
             catch { menuOpenCached = false; }
             return menuOpenCached;
@@ -132,10 +141,8 @@ public static class NightfallControls
     /// inside a vent Among Us will not let the player walk either, and there is no harm in saying
     /// so twice.
     public static bool MovementSuspended =>
-        MeetingHud.Instance != null || ExileController.Instance != null || Minigame.Instance != null
-        || InVent || !Moveable
-        || (HudManager.Instance != null && HudManager.Instance.Chat != null
-            && HudManager.Instance.Chat.IsOpenOrOpening);
+        MeetingHud.Instance.Alive() || ExileController.Instance.Alive() || Minigame.Instance.Alive()
+        || InVent || !Moveable || ChatIsOpen;
 
     /// True while the local player is free to walk under their own input. False during the vent
     /// steer-in (see MovementSuspended's own note) and during any other freeze the game or a role
@@ -147,7 +154,7 @@ public static class NightfallControls
     {
         get
         {
-            try { return PlayerControl.LocalPlayer == null || PlayerControl.LocalPlayer.moveable; }
+            try { return !PlayerControl.LocalPlayer.Alive() || PlayerControl.LocalPlayer.moveable; }
             catch { return true; }
         }
     }
@@ -159,7 +166,7 @@ public static class NightfallControls
             try
             {
                 var m = MapBehaviour.Instance;
-                return m != null && (m.IsOpen || m.isActiveAndEnabled);
+                return m.Alive() && (m.IsOpen || m.isActiveAndEnabled);
             }
             catch { return false; }
         }
@@ -173,7 +180,7 @@ public static class NightfallControls
     {
         get
         {
-            try { return PlayerControl.LocalPlayer != null && PlayerControl.LocalPlayer.inVent; }
+            try { return PlayerControl.LocalPlayer.Alive() && PlayerControl.LocalPlayer.inVent; }
             catch { return false; }
         }
     }
@@ -208,7 +215,7 @@ public static class NightfallControls
     public static void Tick()
     {
         var me = PlayerControl.LocalPlayer;
-        if (me == null)
+        if (!me.Alive())
         {
             // Without a local player (disconnect, round end) the Alt check below is never reached.
             ReleaseCursor();
@@ -219,9 +226,9 @@ public static class NightfallControls
         {
             // Start facing the way the character is already turned, so activating the view never
             // spins the world.
-            Heading = me.cosmetics != null && me.cosmetics.currentBodySprite != null
-                      && me.cosmetics.currentBodySprite.BodySprite != null
-                      && me.cosmetics.currentBodySprite.BodySprite.flipX
+            Heading = me.cosmetics.Alive() && me.cosmetics.currentBodySprite != null
+                      && me.cosmetics.currentBodySprite.BodySprite.Alive()
+                      && me.cosmetics.currentBodySprite.BodySprite.FlipX()
                 ? NfMath.Pi : 0f;
             TorchDir = Heading;
             Pitch = 0f;
@@ -319,7 +326,11 @@ internal static class NightfallRelativeMovePatch
         {
             if (!NightfallView.IsActive) return;
             if (!(NightfallPlugin.RelativeMovement?.Value ?? true)) return;
-            if (__instance == null || !__instance.AmOwner) return;
+            if (!__instance.Alive()) return;
+            // the local player's own body, asked by pointer: AmOwner is a boxed call, once per player and step
+            var mover = PlayerControl.LocalPlayer;
+            if (mover.Alive() && mover.MyPhysics.Alive() && mover.MyPhysics.Pointer != __instance.Pointer) return;
+            if (!__instance.AmOwner) return;
             // A meeting, an exile, a minigame, the chat, venting or not being `moveable` (a trap, a
             // stun, the game's own steer-into-the-vent) all mean there is either nothing real to
             // rotate or the game is driving the character itself - see MovementSuspended's own,
@@ -330,8 +341,8 @@ internal static class NightfallRelativeMovePatch
             if (NightfallControls.MovementSuspended) return;
 
             var body = __instance.body;
-            if (body == null) return;
-            var v = body.velocity;
+            if (!body.Alive()) return;
+            Vector2 v = body.velocity;
             if (v.sqrMagnitude < 1e-6f) return;
 
             // Among Us moves in world axes: W is +y, D is +x. In here W has to be "forwards along

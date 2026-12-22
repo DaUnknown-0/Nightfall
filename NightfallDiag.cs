@@ -816,7 +816,7 @@ internal static class NightfallDiag
     {
         var sb = new StringBuilder();
         var me = PlayerControl.LocalPlayer;
-        var my = me != null ? me.GetTruePosition() : Vector2.zero;
+        Vector2 my = me != null ? me.GetTruePosition() : UnityEngine.Vector2.zero;
         int n = 0;
         foreach (var f in NightfallView.Figures)
         {

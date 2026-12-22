@@ -35,11 +35,13 @@ internal static class NfRenderer
     private static GameObject screenGo;
     private static MeshRenderer screenRenderer;
     private static Material screenMat;
-    private static readonly List<MaterialPropertyBlock> blocks = new();
+    private static readonly List<BlockSlot> blocks = new();
     private static int blockUsed;
     private static readonly List<(GpuPrim p, float d)> sortScratch = new(128), late = new(64);
     private static readonly List<(GpuPrim p, Matrix4x4 m)> solid = new(128);
-    private static readonly Plane[] frustum = new Plane[6];
+    // the six planes of the view, as plain numbers: inside is x * n.x + y * n.y + z * n.z + d >= 0
+    private static readonly (float x, float y, float z, float d)[] frustum = new (float, float, float, float)[6];
+    private static readonly Comparison<(GpuPrim p, float d)> NearFirst = (a, b) => a.d.CompareTo(b.d), FarFirst = (a, b) => b.d.CompareTo(a.d);
 
     public static int LastDraws { get; private set; }
 
@@ -58,32 +60,53 @@ internal static class NfRenderer
     private static readonly int RendererColorId = Shader.PropertyToID("_RendererColor");
     private static readonly int TintColorId = Shader.PropertyToID("_TintColor");
 
-    private static MaterialPropertyBlock Block()
+    /// One property block with what it holds. The draws of a frame come in the same order as in the frame
+    /// before and mostly with the same values, so a slot is only written where something changed.
+    private sealed class BlockSlot
     {
-        if (blockUsed >= blocks.Count) blocks.Add(new MaterialPropertyBlock());
-        var b = blocks[blockUsed++];
-        b.Clear();
-        return b;
+        public readonly MaterialPropertyBlock B = new();
+        public int Kind;            // 0 empty, 1 _Color, 2 _Color and _RendererColor, 3 the same with a texture
+        public Color C;
     }
 
-    private static MaterialPropertyBlock ColorBlock(Color c)
+    private static MaterialPropertyBlock Block(int kind, Color c, Texture tex = null)
     {
-        var b = Block();
-        b.SetColor(ColorId, c);
-        return b;
+        if (blockUsed >= blocks.Count) blocks.Add(new BlockSlot());
+        var s = blocks[blockUsed++];
+        bool fresh = s.Kind != kind;
+        if (fresh)
+        {
+            if (s.Kind != 0) s.B.Clear();
+            s.Kind = kind;
+            if (kind >= 2) s.B.SetColor(RendererColorId, Color.white);
+        }
+        if (fresh || !s.C.Equals(c)) { s.C = c; s.B.SetColor(ColorId, c); }
+        if (kind == 3) s.B.SetTexture(MainTexId, tex);
+        return s.B;
     }
+
+    private static MaterialPropertyBlock ColorBlock(Color c) => Block(1, c);
 
     // ------------------------------------------------------------------ the target and the screen
+    private static int screenW, screenH, rtW, rtH, rtAa;
+    private static bool? halfSupported;
+
+    private static float Aspect => screenH > 0 ? screenW / (float)screenH : 16f / 9f;
+
+    /// Once a frame (Show): the target in the size of the game's picture.
     private static void EnsureTarget()
     {
-        int w = Mathf.Max(64, UnityEngine.Screen.width), h = Mathf.Max(64, UnityEngine.Screen.height);
+        screenW = UnityEngine.Screen.width; screenH = UnityEngine.Screen.height;
+        int w = Mathf.Max(64, screenW), h = Mathf.Max(64, screenH);
         int aa = NightfallPlugin.Antialiasing?.Value ?? 4;
         if (DiagAa > 0) aa = DiagAa;
         aa = aa >= 8 ? 8 : aa >= 4 ? 4 : aa >= 2 ? 2 : 1;
-        bool wantHalf = !DiagLdr && SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf);
-        if (rt != null && rt.width == w && rt.height == h && rt.antiAliasing == aa && half == wantHalf && rt.IsCreated()) return;
-        if (rt != null) { try { rt.Release(); UnityEngine.Object.Destroy(rt); } catch { } }
+        halfSupported ??= SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf);
+        bool wantHalf = !DiagLdr && halfSupported.Value;
+        if (rt.Alive() && rtW == w && rtH == h && rtAa == aa && half == wantHalf && rt.IsCreated()) return;
+        if (rt.Alive()) { try { rt.Release(); UnityEngine.Object.Destroy(rt); } catch { } }
         half = wantHalf;
+        rtW = w; rtH = h; rtAa = aa;
         rt = new RenderTexture(w, h, 24, half ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32)
         {
             antiAliasing = aa,
@@ -94,10 +117,10 @@ internal static class NfRenderer
         };
         rt.hideFlags = HideFlags.HideAndDontSave;
         rt.Create();
-        if (screenMat != null) screenMat.mainTexture = rt;
+        if (screenMat.Alive()) screenMat.mainTexture = rt;
 
         // The light and fog buffer: half the size, no multisampling, its own depth.
-        if (lowRt != null) { try { lowRt.Release(); UnityEngine.Object.Destroy(lowRt); } catch { } }
+        if (lowRt.Alive()) { try { lowRt.Release(); UnityEngine.Object.Destroy(lowRt); } catch { } }
         int lw = Mathf.Max(32, (w + 1) / 2), lh = Mathf.Max(32, (h + 1) / 2);
         lowRt = new RenderTexture(lw, lh, 24, half ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32)
         {
@@ -116,8 +139,9 @@ internal static class NfRenderer
     public static void Show(Camera cam)
     {
         EnsureTarget();
-        if (screenGo == null)
+        if (!screenGo.Alive())
         {
+            screenOn = false;
             screenGo = new GameObject("NightfallScreen") { layer = 1 };
             UnityEngine.Object.DontDestroyOnLoad(screenGo);
             screenGo.AddComponent<MeshFilter>().sharedMesh = NfProc.Quad();
@@ -131,28 +155,56 @@ internal static class NfRenderer
             screenRenderer.shadowCastingMode = ShadowCastingMode.Off;
             screenRenderer.receiveShadows = false;
         }
-        if (screenGo.transform.parent != cam.transform) screenGo.transform.SetParent(cam.transform, false);
-        screenGo.transform.localPosition = new Vector3(0f, 0f, 1f);
-        screenGo.transform.localRotation = Quaternion.identity;
+        lastShown = Environment.TickCount64;
+        // the quad hangs on the camera: written when the camera, its size or the picture's shape changed
         float hgt = cam.orthographicSize * 2f, wid = hgt * cam.aspect;
-        screenGo.transform.localScale = new Vector3(wid * 1.01f, hgt * 1.01f, 1f);
-        if (!screenGo.activeSelf) screenGo.SetActive(true);
+        if (screenOn && shownCam == cam.Pointer && shownW == wid && shownH == hgt) return;
+        var tr = screenGo.transform;
+        if (tr.parent != cam.transform) tr.SetParent(cam.transform, false);
+        tr.SetLocalPos(new Vector3(0f, 0f, 1f));
+        tr.SetLocalRot(Quaternion.identity);
+        tr.SetScale(new Vector3(wid * 1.01f, hgt * 1.01f, 1f));
+        if (!screenGo.IsOn()) screenGo.SetOn(true);
+        screenOn = true; shownCam = cam.Pointer; shownW = wid; shownH = hgt;
     }
+
+    private static bool screenOn;
+    private static IntPtr shownCam;
+    private static float shownW, shownH;
+    private static long lastShown;
+    private const long TargetIdleMs = 20000;
 
     public static void HideScreen()
     {
-        try { if (screenGo != null && screenGo.activeSelf) screenGo.SetActive(false); } catch { }
+        screenOn = false;
+        try { if (screenGo.Alive() && screenGo.IsOn()) screenGo.SetOn(false); } catch { }
+    }
+
+    /// The frame and light targets are the largest thing this mod holds (about 100 MB on the graphics card
+    /// at 1080p with 4x MSAA). With the view off for a while (a wolf's night is over, a long meeting) they are given
+    /// back; the next Show makes them again.
+    public static void IdleTick()
+    {
+        if (screenOn || rt is null || Environment.TickCount64 - lastShown < TargetIdleMs) return;
+        ReleaseTargets();
+    }
+
+    private static void ReleaseTargets()
+    {
+        try { if (rt.Alive()) { rt.Release(); UnityEngine.Object.Destroy(rt); } } catch { }
+        rt = null;
+        try { if (lowRt.Alive()) { lowRt.Release(); UnityEngine.Object.Destroy(lowRt); } } catch { }
+        lowRt = null;
     }
 
     public static void Dispose()
     {
         HideScreen();
-        try { if (screenGo != null) UnityEngine.Object.Destroy(screenGo); } catch { }
+        try { if (screenGo.Alive()) UnityEngine.Object.Destroy(screenGo); } catch { }
         screenGo = null;
-        try { if (rt != null) { rt.Release(); UnityEngine.Object.Destroy(rt); } } catch { }
-        rt = null;
-        try { if (lowRt != null) { lowRt.Release(); UnityEngine.Object.Destroy(lowRt); } } catch { }
-        lowRt = null;
+        try { if (screenMat.Alive()) UnityEngine.Object.Destroy(screenMat); } catch { }
+        screenMat = null;
+        ReleaseTargets();
     }
 
     // ------------------------------------------------------------------ materials
@@ -182,8 +234,8 @@ internal static class NfRenderer
         float cp = Mathf.Cos(v.Pitch);
         f.Forward = new Vector3(Mathf.Cos(v.Heading) * cp, Mathf.Sin(v.Pitch), Mathf.Sin(v.Heading) * cp);
         var rot = Quaternion.LookRotation(f.Forward, Vector3.up);
-        f.ViewM = Matrix4x4.Inverse(Matrix4x4.TRS(f.Eye, rot, new Vector3(1f, 1f, -1f)));
-        float aspect = UnityEngine.Screen.height > 0 ? UnityEngine.Screen.width / (float)UnityEngine.Screen.height : 16f / 9f;
+        f.ViewM = Matrix4x4.TRS(f.Eye, rot, new Vector3(1f, 1f, -1f)).inverse;
+        float aspect = Aspect;
         // near plane 0.03: its corners reach about 0.06 from the eye, well inside the clearance NfEyeGuard keeps
         f.Proj = Matrix4x4.Perspective(v.Fov * Mathf.Rad2Deg, aspect, NearPlane, 500f);
         // The torch is held low and to the right, and points where the torch heading and the head's
@@ -215,7 +267,7 @@ internal static class NfRenderer
     public static void Render(in Frame f, List<Billboard> figures)
     {
         if (!NfShaders.Ready || !NfWorld.Ready) return;
-        EnsureTarget();
+        if (!rt.Alive()) EnsureTarget();
         cb ??= new CommandBuffer { name = "Nightfall" };
         cb.Clear();
         blockUsed = 0;
@@ -230,18 +282,18 @@ internal static class NfRenderer
         float maxDist = f.FogEnd + 2f;
         foreach (var p in NfWorld.Prims)
         {
-            var b = p.Bounds;
-            float d = Mathf.Sqrt(b.SqrDistance(f.Eye));
-            if (d > maxDist || !InFrustum(b)) continue;
-            sortScratch.Add((p, d));
+            float d = p.Bounds.SqrDistance(f.Eye);
+            if (d > maxDist * maxDist || !InFrustum(p.Bounds)) continue;
+            sortScratch.Add((p, Mathf.Sqrt(d)));
         }
-        sortScratch.Sort((a, b) => a.d.CompareTo(b.d));
+        sortScratch.Sort(NearFirst);
         late.Clear();
         solid.Clear();
+        bool hasCutout = NfShaders.Cutout.Alive(), opaquePath = NfShaders.Opaque.Alive();
         foreach (var (p, d) in sortScratch)
         {
             if (p.Mat.Kind == MatKind.Add || p.Mat.Mode == MatMode.Blend) { late.Add((p, d)); continue; }
-            if (p.Mat.Mode == MatMode.Mask && NfShaders.Cutout == null) { late.Add((p, d)); continue; }
+            if (p.Mat.Mode == MatMode.Mask && !hasCutout) { late.Add((p, d)); continue; }
             solid.Add((p, NfWorld.MatrixOf(p, time)));
         }
 
@@ -276,7 +328,6 @@ internal static class NfRenderer
         cb.SetRenderTarget(new RenderTargetIdentifier(rt));
         cb.ClearRenderTarget(true, true, new Color(f.Fog.r, f.Fog.g, f.Fog.b, 0f));
         var mulEq = Col(BlendMode.DstColor, BlendMode.Zero, false, CompareFunction.Equal);
-        bool opaquePath = NfShaders.Opaque != null;
         foreach (var (p, m) in solid) draws += DrawSurface(p, m, prepass, mulEq, opaquePath);
 
         // ---- 3. composite: picture times K * (1 - D), times the grade
@@ -306,9 +357,9 @@ internal static class NfRenderer
             if (k > 0.01f)
                 foreach (var (p, m) in solid)
                 {
-                    if (p.EmTex == null) continue;
+                    if (p.EmTex is null) continue;
                     var ef = p.Mat.EmissiveFactor;
-                    cb.DrawMesh(p.Mesh, m, NfShaders.SpriteMat(p.EmTex), 0, 0,
+                    cb.DrawMesh(p.Mesh, m, p.EmMat ??= NfShaders.SpriteMat(p.EmTex), 0, 0,
                         SpriteBlock(new Color(GlowK * k * ef.r, GlowK * k * ef.g, GlowK * k * ef.b, 1f / GlowK)));
                     draws++;
                 }
@@ -322,21 +373,21 @@ internal static class NfRenderer
         }
 
         // ---- 5. glows and glass, back to front
-        late.Sort((a, b) => b.d.CompareTo(a.d));
+        late.Sort(FarFirst);
+        bool hasAdditive = NfShaders.Additive.Alive();
         float glassLight = Mathf.Clamp01(ambLum + 0.35f);
         foreach (var (p, d) in late)
         {
             var m = NfWorld.MatrixOf(p, time);
             if (p.Mat.Kind == MatKind.Add)
             {
-                var am = NfShaders.AdditiveMat(p.Tex);
-                if (am != null) cb.DrawMesh(p.Mesh, m, am, 0, 0);
-                else cb.DrawMesh(p.Mesh, m, NfShaders.SpriteMat(p.Tex), 0, 0, SpriteBlock(AdditiveViaSprite));
+                if (hasAdditive) cb.DrawMesh(p.Mesh, m, p.SurfaceMat ??= NfShaders.AdditiveMat(p.Tex), 0, 0);
+                else cb.DrawMesh(p.Mesh, m, p.SpriteMat ??= NfShaders.SpriteMat(p.Tex), 0, 0, SpriteBlock(AdditiveViaSprite));
             }
             else
             {
                 float k = p.Mat.Kind == MatKind.Self ? 1f : glassLight;
-                cb.DrawMesh(p.Mesh, m, NfShaders.SpriteMat(p.Tex), 0, 0, SpriteBlock(new Color(k * f.Grade.r, k * f.Grade.g, k * f.Grade.b, 1f)));
+                cb.DrawMesh(p.Mesh, m, p.SpriteMat ??= NfShaders.SpriteMat(p.Tex), 0, 0, SpriteBlock(new Color(k * f.Grade.r, k * f.Grade.g, k * f.Grade.b, 1f)));
             }
             draws++;
         }
@@ -349,7 +400,7 @@ internal static class NfRenderer
             cb.ClearRenderTarget(false, true, new Color(1f, 1f, 1f, 0f));
             var fogMat = Col(BlendMode.One, BlendMode.OneMinusSrcAlpha, false, CompareFunction.LessEqual);
             var fogMesh = NfLight.FogMesh(f.FogStart, f.FogEnd, out float fogScale);
-            cb.DrawMesh(fogMesh, Matrix4x4.TRS(f.Eye, Quaternion.identity, Vector3.one * fogScale), fogMat, 0, 0, ColorBlock(Color.white));
+            cb.DrawMesh(fogMesh, Matrix4x4.Shell(f.Eye, fogScale), fogMat, 0, 0, ColorBlock(Color.white));
             // the other players' torches cut through the dark: where their pools land the fog thins,
             // so a lit wall in sight stays a lit wall (the same volumes as in the light buffer)
             if (half && !v.PredatorVision) draws += DrawTorchFogCut();
@@ -360,7 +411,7 @@ internal static class NfRenderer
 
         // ---- 7. sky where nothing was drawn
         var sky = NfProc.Sky(v.PredatorVision ? "night" : pack.Sky);
-        if (sky != null && f.Outdoor)
+        if (sky.Alive() && f.Outdoor)
         {
             var skyMat = Col(BlendMode.One, BlendMode.Zero, false, CompareFunction.LessEqual);
             var sc = v.PredatorVision ? new Color(1f, 0.4f, 0.35f, 1f) : Color.white;
@@ -394,7 +445,7 @@ internal static class NfRenderer
         var vig = v.PredatorVision ? new Color(0.35f, 0f, 0.02f, 0.85f) : new Color(0f, 0f, 0f, 0.55f);
         cb.DrawMesh(NfProc.Vignette(), Matrix4x4.identity, Col(BlendMode.SrcAlpha, BlendMode.OneMinusSrcAlpha, false, CompareFunction.Always), 0, 0, ColorBlock(vig));
         draws++;
-        if (NfShaders.Opaque == null)
+        if (!opaquePath)
         {
             // the screen quad blends with alpha: make it 1
             cb.DrawMesh(full, Matrix4x4.identity, mulAlways, 0, 0, ColorBlock(new Color(1f, 1f, 1f, 0f)));
@@ -442,7 +493,7 @@ internal static class NfRenderer
             // a lamp fades out towards the fog, so it never pops at the view distance
             s *= 1f - NfMath.Smooth(reach * 0.7f, reach, d - l.Radius * 0.5f);
             if (s < 0.02f) continue;
-            var m = Matrix4x4.TRS(l.Pos, Quaternion.identity, Vector3.one * l.Radius);
+            var m = Matrix4x4.Shell(l.Pos, l.Radius);
             cb.DrawMesh(back, m, far, 0, 0, ColorBlock(new Color(1f, 1f, 1f, s)));
             cb.DrawMesh(front, m, near, 0, 0, ColorBlock(new Color(1f, 1f, 1f, -s)));
             n += 2;
@@ -470,7 +521,7 @@ internal static class NfRenderer
             if (Vector3.Distance(l.Pos, f.Eye) - l.Radius > f.FogEnd) continue;
             if (!SphereInFrustum(l.Pos, l.Radius)) continue;
             if (!LampSeen(l, eye2, f.View.Time)) continue;
-            var m = Matrix4x4.TRS(l.Pos, Quaternion.identity, Vector3.one * l.Radius);
+            var m = Matrix4x4.Shell(l.Pos, l.Radius);
             cb.DrawMesh(back, m, far, 0, 0, ColorBlock(new Color(1f, 1f, 1f, s)));
             cb.DrawMesh(front, m, near, 0, 0, ColorBlock(new Color(1f, 1f, 1f, -s)));
             n += 2;
@@ -501,7 +552,7 @@ internal static class NfRenderer
             // volume showed as rings on the wall: two copies with the shells half a step apart, half each.
             for (int c = 0; c < 2; c++)
             {
-                var m = Matrix4x4.TRS(l.Pos, Quaternion.identity, Vector3.one * (l.Radius * (c == 0 ? 1f : 0.93f)));
+                var m = Matrix4x4.Shell(l.Pos, l.Radius * (c == 0 ? 1f : 0.93f));
                 cb.DrawMesh(back, m, far, 0, 0, ColorBlock(new Color(1f, 1f, 1f, s * 0.5f)));
                 cb.DrawMesh(front, m, near, 0, 0, ColorBlock(new Color(1f, 1f, 1f, -s * 0.5f)));
                 torchDrawn.Add((m, s * 0.5f));
@@ -556,18 +607,14 @@ internal static class NfRenderer
     private static bool SphereInFrustum(Vector3 c, float r)
     {
         for (int i = 0; i < 6; i++)
-            if (Vector3.Dot(frustum[i].normal, c) + frustum[i].distance < -r) return false;
+        {
+            ref var n = ref frustum[i];
+            if (n.x * c.x + n.y * c.y + n.z * c.z + n.d < -r) return false;
+        }
         return true;
     }
 
-    private static MaterialPropertyBlock TexBlock(Texture t, Color c)
-    {
-        var b = Block();
-        b.SetTexture(MainTexId, t);
-        b.SetColor(ColorId, c);
-        b.SetColor(RendererColorId, Color.white);
-        return b;
-    }
+    private static MaterialPropertyBlock TexBlock(Texture t, Color c) => Block(3, c, t);
 
     /// Model matrix that puts the full-screen mesh (corners at +-1, z 0.5) on the near plane of this
     /// frame's camera, so a shader with a fixed depth test (Sprites/Default tests "less or equal")
@@ -582,22 +629,10 @@ internal static class NfRenderer
     /// picture, a red one sat on the view as a patch.)
     private static readonly Color AdditiveViaSprite = new(32f, 32f, 32f, 1f / 32f);
 
-    private static MaterialPropertyBlock SpriteBlock(Color c)
-    {
-        var b = Block();
-        b.SetColor(ColorId, c);
-        b.SetColor(RendererColorId, Color.white);
-        return b;
-    }
+    private static MaterialPropertyBlock SpriteBlock(Color c) => Block(2, c);
 
-    private static MaterialPropertyBlock FigureBlock(in Billboard fig)
-    {
-        var b = Block();
-        b.SetTexture(MainTexId, fig.Texture != null ? fig.Texture : Texture2D.whiteTexture);
-        b.SetColor(ColorId, fig.Tint);
-        b.SetColor(RendererColorId, Color.white);
-        return b;
-    }
+    private static MaterialPropertyBlock FigureBlock(in Billboard fig) =>
+        Block(3, fig.Tint, fig.Texture.Alive() ? fig.Texture : Texture2D.whiteTexture);
 
     private static Matrix4x4 FigureMatrix(in Billboard fig, Vector3 camYaw)
     {
@@ -610,31 +645,37 @@ internal static class NfRenderer
         }
         var to = new Vector3(p.x, 0f, p.z) - camYaw;
         if (to.sqrMagnitude < 1e-6f) to = Vector3.forward;
-        var rot = Quaternion.LookRotation(to.normalized, Vector3.up);
+        // turned about the vertical only, so that +Z of the picture looks away from the eye
+        to = to.normalized;
         float w = fig.Width > 0f ? fig.Width : fig.Height;
-        return Matrix4x4.TRS(p, rot, new Vector3(fig.FlipX ? -w : w, fig.Height, 1f));
+        if (fig.FlipX) w = -w;
+        return new Matrix4x4
+        {
+            m00 = to.z * w, m20 = -to.x * w, m11 = fig.Height, m02 = to.x, m22 = to.z,
+            m03 = p.x, m13 = p.y, m23 = p.z, m33 = 1f
+        };
     }
 
-    private static int DrawSurface(GpuPrim p, Matrix4x4 m, Material prepass, Material mulEq, bool opaquePath, bool redraw = false)
+    private static int DrawSurface(GpuPrim p, in Matrix4x4 m, Material prepass, Material mulEq, bool opaquePath, bool redraw = false)
     {
         int n = 0;
         if (p.Mat.Mode == MatMode.Mask)
         {
-            cb.DrawMesh(p.Mesh, m, NfShaders.CutoutMat(p.Tex, p.Mat.Cutoff), 0, 0);
+            cb.DrawMesh(p.Mesh, m, p.SurfaceMat ??= NfShaders.CutoutMat(p.Tex, p.Mat.Cutoff), 0, 0);
             n++;
             if (p.Data.Tinted) { cb.DrawMesh(p.Mesh, m, mulEq, 0, 0); n++; }
             return n;
         }
         if (opaquePath)
         {
-            cb.DrawMesh(p.Mesh, m, NfShaders.OpaqueMat(p.Tex), 0, 0);
+            cb.DrawMesh(p.Mesh, m, p.SurfaceMat ??= NfShaders.OpaqueMat(p.Tex), 0, 0);
             n++;
             if (p.Data.Tinted) { cb.DrawMesh(p.Mesh, m, mulEq, 0, 0); n++; }
         }
         else
         {
             if (!redraw) { cb.DrawMesh(p.Mesh, m, prepass, 0, 0); n++; }
-            cb.DrawMesh(p.Mesh, m, NfShaders.SpriteMat(p.Tex), 0, 0, SpriteBlock(Color.white));
+            cb.DrawMesh(p.Mesh, m, p.SpriteMat ??= NfShaders.SpriteMat(p.Tex), 0, 0, SpriteBlock(Color.white));
             n++;
         }
         return n;
@@ -648,8 +689,7 @@ internal static class NfRenderer
         var v = f.View;
         // hand space: +Z forward; Unity view space looks down -Z
         var handView = Matrix4x4.Scale(new Vector3(1f, 1f, -1f));
-        float aspect = UnityEngine.Screen.height > 0 ? UnityEngine.Screen.width / (float)UnityEngine.Screen.height : 16f / 9f;
-        cb.SetViewProjectionMatrices(handView, Matrix4x4.Perspective(58f, aspect, 0.02f, 5f));
+        cb.SetViewProjectionMatrices(handView, Matrix4x4.Perspective(58f, Aspect, 0.02f, 5f));
         if (f.Moving) walkPhase += Time.deltaTime * 9f;
         float bobY = Mathf.Sin(walkPhase) * 0.012f, bobX = Mathf.Cos(walkPhase * 0.5f) * 0.01f;
         float lit = Mathf.Clamp01(NfLight.Lum(f.Ambient) + 0.3f);
@@ -670,37 +710,35 @@ internal static class NfRenderer
         // the lens glow
         var glow = NfShaders.AdditiveMat(NfProc.Glow());
         var gm = tm * Matrix4x4.TRS(new Vector3(0f, -0.13f, 0.095f), Quaternion.identity, new Vector3(0.26f, 0.26f, 1f));
-        if (glow != null) cb.DrawMesh(NfProc.Billboard(), gm, glow, 0, 0);
+        if (glow.Alive()) cb.DrawMesh(NfProc.Billboard(), gm, glow, 0, 0);
         return 3;
     }
 
     // ------------------------------------------------------------------ culling
-    private static void ExtractFrustum(Matrix4x4 m)
+    private static void ExtractFrustum(in Matrix4x4 m)
     {
-        var r0 = m.GetRow(0); var r1 = m.GetRow(1); var r2 = m.GetRow(2); var r3 = m.GetRow(3);
-        SetPlane(0, r3 + r0); SetPlane(1, r3 - r0);
-        SetPlane(2, r3 + r1); SetPlane(3, r3 - r1);
-        SetPlane(4, r3 + r2); SetPlane(5, r3 - r2);
+        SetPlane(0, m.m30 + m.m00, m.m31 + m.m01, m.m32 + m.m02, m.m33 + m.m03);
+        SetPlane(1, m.m30 - m.m00, m.m31 - m.m01, m.m32 - m.m02, m.m33 - m.m03);
+        SetPlane(2, m.m30 + m.m10, m.m31 + m.m11, m.m32 + m.m12, m.m33 + m.m13);
+        SetPlane(3, m.m30 - m.m10, m.m31 - m.m11, m.m32 - m.m12, m.m33 - m.m13);
+        SetPlane(4, m.m30 + m.m20, m.m31 + m.m21, m.m32 + m.m22, m.m33 + m.m23);
+        SetPlane(5, m.m30 - m.m20, m.m31 - m.m21, m.m32 - m.m22, m.m33 - m.m23);
     }
 
-    private static void SetPlane(int i, Vector4 p)
+    private static void SetPlane(int i, float x, float y, float z, float d)
     {
-        var n = new Vector3(p.x, p.y, p.z);
-        float l = n.magnitude;
-        var pl = new Plane();
-        pl.normal = n / l;
-        pl.distance = p.w / l;
-        frustum[i] = pl;
+        float l = Mathf.Sqrt(x * x + y * y + z * z);
+        frustum[i] = (x / l, y / l, z / l, d / l);
     }
 
-    private static bool InFrustum(Bounds b)
+    private static bool InFrustum(in Bounds b)
     {
-        var c = b.center; var e = b.extents;
+        Vector3 c = b.center, e = b.extents;
         for (int i = 0; i < 6; i++)
         {
-            var n = frustum[i].normal;
+            ref var n = ref frustum[i];
             float r = e.x * Mathf.Abs(n.x) + e.y * Mathf.Abs(n.y) + e.z * Mathf.Abs(n.z);
-            if (Vector3.Dot(n, c) + frustum[i].distance < -r) return false;
+            if (n.x * c.x + n.y * c.y + n.z * c.z + n.d < -r) return false;
         }
         return true;
     }
