@@ -8,16 +8,16 @@ namespace Nightfall;
 
 internal static class Nf2Catalog
 {
-    public const string Tag = "v6";
+    public const string Tag = "v7";
 
     public static readonly (string key, long size, string sha)[] Files =
     {
-        ("skeld", 38775229L, "c5e5747a2c9cdd4e726d23f13c4956022fad9de9736ec770e6d3d6e3f5de31fa"),
-        ("mira", 37386313L, "2d1d0ec3407e2b91e211305bdb191601d0aa720aaa03a82f759abb79e3eb9473"),
-        ("polus", 32661585L, "903fff0be9442023102a2e98108a7b7871ffa4cd8e9c18a7876ed97637b7b71a"),
-        ("airship", 39091927L, "46f5a2ac9cc837e756d89a31a87872f66d00a26ae0cfcb12002c21b417a62037"),
+        ("skeld", 37659876L, "6b32ad66540332b3c699adf8a063ad59afbd343efd9093c02a3c171f4710e4e1"),
+        ("mira", 33823397L, "1422412bcbeb15d0850212c7e92d40360d76861c818312aec6572c47b369d2b5"),
+        ("polus", 31173813L, "ac87671af800ea04762b8424245fa8960bd1ba6aa21a8349d650889ee1beef93"),
+        ("airship", 37679460L, "0354f8e577ff0d81b43e4dbed00d69d3884d92a79d5851829aaef458b6bc0cbd"),
         ("fungle", 39432422L, "efb1db3c1bca02acdfbbc7b35ee030299d77134ebda559f2106709de9344cc37"),
-        ("museum", 37608262L, "93143cd91a4ddd66fe32aff8383626427d628b986a8272f4e268cca0faa4904c"),
+        ("museum", 34799619L, "3fffa6b838b2f326cbf211a0a72cd1d786987e896971656b2a811a2ac94be399"),
         ("wald", 30913502L, "6a35bb93bdcce1ad2da8d9f9411d333f9112c071c625c06343a97e4dca46e7fe"),
         ("park", 30481112L, "830ff3f54e1c4e560d968d295bce51c6ad5258887c4caa5bc59255fdf9cda1d7"),
         ("graveyard", 39870741L, "c126bc88c0d688c904d131bfd9422196712fbfc9903fae905a2e2f02de0dbaae"),
@@ -25,10 +25,10 @@ internal static class Nf2Catalog
         ("train", 19369391L, "a7686f1935ca01d7219ddd54f1ccac202d078da171b46b8cf9f308b13fc14e0e"),
         ("villa_large", 36969398L, "40dcd3f44015c9353efeae49fbfdc4ad3b5cff11e21215afc8795f26160298d9"),
         ("wintermanor", 37298583L, "1cb419d92410d3cbb5809a1ecf3bc6a34fd0adc142b884d7eaa9304b9a0ff6a3"),
-        ("amberhive", 35882108L, "41af160a0a5decda0ebb97c982fdd3be79a581a1b944b98290f9784fc7789740"),
-        ("amberhive_2f", 37090989L, "2b9c262d63f599eabe48c53eb70d7fc0b63c2ac5de247edefb62b0de61c2564b"),
-        ("krampusmarket", 29128408L, "dd2dbc5f93b4c78abd9a7807d3930835c3581007f49bc89da4d650488577eaae"),
-        ("glacier", 30553404L, "b69eb5bc9396ba6aa9db0b5f2dc1c30160ce7840b52615958cf21f426d804272"),
+        ("amberhive", 35218370L, "b24fc79cad93a93667676f4d4600ea99199f5c2741f4dfb9328116d52199a203"),
+        ("amberhive_2f", 36372861L, "1d3410c1050cbaced13e6b0ce386dc45d5b1255e6333343b068fa37af4892777"),
+        ("krampusmarket", 29568613L, "5447c7a9f7953f1f003f0b4c4386eff154bf13ba78136b6963eaf3c6a4105ba6"),
+        ("glacier", 32327324L, "a0d0f2d69133c4c42624e9cc7c42fe03355a56754504730c1ec7d4f5c58d826d"),
         ("polarwinter", 21942079L, "4aa0b20bf978938dbfcaaa94cf9a64fe6963d5bf1c277197ff647e226daedf02"),
     };
 }

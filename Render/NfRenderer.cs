@@ -409,9 +409,10 @@ internal static class NfRenderer
             draws += 2;
         }
 
-        // ---- 7. sky where nothing was drawn
+        // ---- 7. sky where nothing was drawn. Also from indoors when the map has open air at all: through
+        // an open passage or a window the eye reaches past the ground, and the fog colour stood there.
         var sky = NfProc.Sky(v.PredatorVision ? "night" : pack.Sky);
-        if (sky.Alive() && f.Outdoor)
+        if (sky.Alive() && (f.Outdoor || NfWorld.HasOutdoor))
         {
             var skyMat = Col(BlendMode.One, BlendMode.Zero, false, CompareFunction.LessEqual);
             var sc = v.PredatorVision ? new Color(1f, 0.4f, 0.35f, 1f) : Color.white;

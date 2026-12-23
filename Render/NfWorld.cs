@@ -596,8 +596,29 @@ internal static class NfWorld
                     if (dist < best) { best = dist; Attach(d, g); }
                 }
             }
+            WarnIfStale(all);
         }
         catch (Exception e) { NightfallPlugin.Logger?.LogWarning($"[Nightfall] door coupling failed: {e.Message}"); }
+    }
+
+    /// A package built from an older floor plan shows walls where the map has none. The doors tell: when
+    /// most doors of the game have no door of the package within a unit, the log says so.
+    private static void WarnIfStale(List<SomeKindaDoor> all)
+    {
+        if (Doors.Count < 4) return;
+        int seen = 0, lost = 0;
+        foreach (var g in all)
+        {
+            if (!g.Alive()) continue;
+            Vector3 gp = g.Pos();
+            seen++;
+            bool hit = false;
+            foreach (var d in Doors)
+                if (Vector2.Distance(new Vector2(gp.x, gp.y), d.Meta.Game) < 1f) { hit = true; break; }
+            if (!hit) lost++;
+        }
+        if (seen >= 4 && lost * 2 > seen)
+            NightfallPlugin.Logger?.LogWarning($"[Nightfall] the 3D package does not match this map: {lost} of {seen} doors have no counterpart, the package is probably older than the map");
     }
 
     private static void Attach(GpuDoor d, SomeKindaDoor g)
@@ -794,6 +815,18 @@ internal static class NfWorld
         foreach (var r in Pack.Rooms)
             if (!r.Indoor && Inside(r.Poly, x, y)) return true;
         return false;
+    }
+
+    /// Does the package have any outdoor room (then the sky can be seen from indoors too)?
+    public static bool HasOutdoor
+    {
+        get
+        {
+            if (!Ready) return false;
+            foreach (var r in Pack.Rooms)
+                if (!r.Indoor) return true;
+            return false;
+        }
     }
 
     private static bool Inside(Vector2[] poly, float x, float y)
