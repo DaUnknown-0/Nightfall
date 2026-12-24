@@ -146,7 +146,8 @@ internal static class NfRenderer
             UnityEngine.Object.DontDestroyOnLoad(screenGo);
             screenGo.AddComponent<MeshFilter>().sharedMesh = NfProc.Quad();
             screenRenderer = screenGo.AddComponent<MeshRenderer>();
-            var sh = NfShaders.Opaque ?? NfShaders.Sprite;
+            NfShaders.Revive();
+            var sh = NfShaders.Opaque != null ? NfShaders.Opaque : NfShaders.Sprite;   // not "??": a destroyed shader is no C# null
             screenMat = new Material(sh) { name = "NightfallScreen" };
             screenMat.hideFlags = HideFlags.HideAndDontSave;
             screenMat.mainTexture = rt;

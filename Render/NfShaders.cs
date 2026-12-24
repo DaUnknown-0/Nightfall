@@ -46,7 +46,7 @@ internal static class NfShaders
 
     public static void Probe()
     {
-        if (probed) return;
+        if (probed) { Revive(); return; }
         probed = true;
         var found = new List<string>();
         foreach (var n in Survey)
@@ -57,11 +57,7 @@ internal static class NfShaders
             found.Add($"{n}={(s == null ? "missing" : ok ? "ok" : "unsupported")}");
         }
         NightfallPlugin.Logger?.LogInfo("[Nightfall] shaders: " + string.Join(", ", found));
-        Colored = Find("Hidden/Internal-Colored");
-        Sprite = Find("Sprites/Default");
-        Opaque = Find("Unlit/Texture");
-        Cutout = Find("Unlit/Transparent Cutout");
-        Additive = Find("Legacy Shaders/Particles/Additive") ?? Find("Mobile/Particles/Additive");
+        Resolve();
         if (NightfallDiag.Active)
         {
             try
@@ -76,12 +72,35 @@ internal static class NfShaders
         }
     }
 
+    private static bool hadOpaque, hadCutout, hadAdditive;
+
+    private static void Resolve()
+    {
+        Colored = Find("Hidden/Internal-Colored");
+        Sprite = Find("Sprites/Default");
+        Opaque = Find("Unlit/Texture");
+        Cutout = Find("Unlit/Transparent Cutout");
+        Additive = Find("Legacy Shaders/Particles/Additive") ?? Find("Mobile/Particles/Additive");
+        hadOpaque |= Opaque != null; hadCutout |= Cutout != null; hadAdditive |= Additive != null;
+    }
+
+    /// The game throws unused assets away between rounds. A shader without a living material went with them, and the
+    /// next round failed on "new Material(null)". They are held now (Find), and looked up again should one be gone.
+    public static void Revive()
+    {
+        if (!probed || (Ready && (Opaque != null || !hadOpaque) && (Cutout != null || !hadCutout) && (Additive != null || !hadAdditive))) return;
+        Resolve();
+        NightfallPlugin.Logger?.LogInfo($"[Nightfall] shaders looked up again: colored {Colored != null}, sprite {Sprite != null}, opaque {Opaque != null}.");
+    }
+
     private static Shader Find(string n)
     {
         try
         {
             var s = Shader.Find(n);
-            return s != null && s.isSupported ? s : null;
+            if (s == null || !s.isSupported) return null;
+            s.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+            return s;
         }
         catch { return null; }
     }
