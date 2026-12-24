@@ -397,6 +397,7 @@ public static class NightfallState
         // The screen matches the FORM, not the role: an untransformed werewolf in "Always" carries a
         // torch like everybody else.
         v.PredatorVision = LocalIsWerewolf() && WolfFormActive();
+        v.HandColor = NightfallView.ColorOf(me);
 
         // HOW FAR YOU CAN SEE IS THE GAME'S DECISION. Among Us computes a light radius per player each
         // frame (Unknown's Collection shrinks it hard in the wolf's night, a lights sabotage shrinks

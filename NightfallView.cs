@@ -617,7 +617,7 @@ public static class NightfallView
 
     private static readonly int BodyColorId = Shader.PropertyToID("_BodyColor");
 
-    private static Color ColorOf(PlayerControl p)
+    internal static Color ColorOf(PlayerControl p)
     {
         try
         {

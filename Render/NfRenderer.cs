@@ -704,16 +704,21 @@ internal static class NfRenderer
         }
         // The torch leans with the difference between head and torch heading (it trails the turn).
         float lag = NfMath.WrapAngle(v.FlashlightDir - v.Heading);
-        var pos = new Vector3(0.2f + bobX, -0.2f + bobY, 0.42f);
+        var pos = NfHand.Rest + new Vector3(bobX, bobY, 0f);
         var rot = Quaternion.Euler(-4f, -6f - lag * Mathf.Rad2Deg * 0.8f, 0f);
         var tm = Matrix4x4.TRS(pos, rot, Vector3.one);
-        cb.DrawMesh(NfProc.Torch(), tm, solid, 0, 0, ColorBlock(new Color(lit, lit, lit, 1f)));
+        // Hand and torch stand in the torch's own stray light: never as dark as the room around them.
+        // Culled, because each mesh carries its ink line as a second, inverted shell (see NfHand).
+        lit = Mathf.Clamp01(NfLight.Lum(f.Ambient) * 0.5f + 0.56f);
+        var shape = Col(BlendMode.One, BlendMode.Zero, true, CompareFunction.LessEqual, CullMode.Back);
+        cb.DrawMesh(NfHand.Torch(), tm, shape, 0, 0, ColorBlock(new Color(lit, lit, lit, 1f)));
+        cb.DrawMesh(NfHand.Glove(), tm, shape, 0, 0, ColorBlock(NfHand.GloveTint(v.HandColor, lit)));
         cb.DrawMesh(NfProc.Lens(), tm, solid, 0, 0, ColorBlock(new Color(1f, 1f, 1f, 1f) * Mathf.Clamp01(v.FlashlightPower)));
         // the lens glow
         var glow = NfShaders.AdditiveMat(NfProc.Glow());
         var gm = tm * Matrix4x4.TRS(new Vector3(0f, -0.13f, 0.095f), Quaternion.identity, new Vector3(0.26f, 0.26f, 1f));
         if (glow.Alive()) cb.DrawMesh(NfProc.Billboard(), gm, glow, 0, 0);
-        return 3;
+        return 4;
     }
 
     // ------------------------------------------------------------------ culling

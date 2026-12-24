@@ -3,7 +3,7 @@
 
 /*
  * NfProc - everything the renderer draws that does not come from a package, built in code once:
- * the sky dome with its stars, the screen quads, the torch in the hand, the werewolf's claws, the
+ * the sky dome with its stars, the screen quads, the torch's glass, the werewolf's claws, the
  * vignette, and three small textures (marker pin, glow dot, a plain crewmate for the moments before
  * a player's own picture exists). No game texture is used for any of them.
  */
@@ -15,7 +15,7 @@ namespace Nightfall;
 
 internal static class NfProc
 {
-    private static Mesh quad, fullscreen, billboard, torch, lens, claws, vignette;
+    private static Mesh quad, fullscreen, billboard, lens, claws, vignette;
     /// One dome per kind: the beast's view swaps the map's sky for "night" and back.
     private static readonly Dictionary<string, Mesh> skies = new();
     private static Texture2D marker, glow, crew;
@@ -140,64 +140,23 @@ internal static class NfProc
         return skies[kind] = NfLight.Rebuild(sky, "nf_sky", pos, col, idx);
     }
 
-    // ------------------------------------------------------------------ hand: torch
-    /// The torch in view space (+Z forward, +Y up, +X right; metres). Body and head in one mesh.
-    public static Mesh Torch()
-    {
-        if (torch.Alive()) return torch;
-        var pos = new List<Vector3>(); var col = new List<Color>(); var idx = new List<int>();
-        var body = new Color(0.16f, 0.17f, 0.2f);
-        var rim = new Color(0.55f, 0.56f, 0.6f);
-        var grip = new Color(0.09f, 0.09f, 0.1f);
-        // barrel along +Z: radius profile (z, r, colour)
-        var prof = new (float z, float r, Color c)[]
-        {
-            (-0.32f, 0.026f, grip), (-0.26f, 0.029f, grip), (-0.2f, 0.029f, grip), (-0.12f, 0.029f, body),
-            (-0.03f, 0.031f, body), (0.0f, 0.04f, rim), (0.05f, 0.046f, body), (0.085f, 0.047f, rim), (0.09f, 0.043f, rim),
-        };
-        Lathe(pos, col, idx, prof, 20);
-        torch = NfLight.Rebuild(torch, "nf_torchhand", pos, col, idx);
-        return torch;
-    }
-
+    // ------------------------------------------------------------------ hand: the glass (hand and torch: NfHand)
     /// The torch's glass: drawn self-lit on top of the body.
     public static Mesh Lens()
     {
         if (lens.Alive()) return lens;
-        var pos = new List<Vector3> { new(0, 0, 0.088f) };
+        var pos = new List<Vector3> { new(0, 0, 0.0895f) };
         var col = new List<Color> { new(1f, 0.97f, 0.85f) };
         var idx = new List<int>();
         for (int i = 0; i <= 20; i++)
         {
             float a = i * Mathf.PI * 2f / 20;
-            pos.Add(new Vector3(Mathf.Cos(a) * 0.04f, Mathf.Sin(a) * 0.04f, 0.088f));
+            pos.Add(new Vector3(Mathf.Cos(a) * 0.049f, Mathf.Sin(a) * 0.049f, 0.0895f));
             col.Add(new Color(1f, 0.85f, 0.55f));
         }
         for (int i = 1; i <= 20; i++) { idx.Add(0); idx.Add(i); idx.Add(i + 1); }
         lens = NfLight.Rebuild(lens, "nf_lens", pos, col, idx);
         return lens;
-    }
-
-    private static void Lathe(List<Vector3> pos, List<Color> col, List<int> idx, (float z, float r, Color c)[] prof, int seg)
-    {
-        var light = new Vector3(0.4f, 0.8f, -0.3f).normalized;
-        int b = pos.Count;
-        for (int i = 0; i < prof.Length; i++)
-            for (int j = 0; j <= seg; j++)
-            {
-                float a = j * Mathf.PI * 2f / seg;
-                var n = new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0f);
-                pos.Add(new Vector3(n.x * prof[i].r, n.y * prof[i].r, prof[i].z));
-                float l = 0.35f + 0.65f * Mathf.Max(0f, Vector3.Dot(n, light)) + 0.25f * Mathf.Pow(Mathf.Max(0f, Vector3.Dot(n, light)), 12f);
-                col.Add(prof[i].c * l + new Color(0.03f, 0.03f, 0.04f));
-            }
-        for (int i = 0; i + 1 < prof.Length; i++)
-            for (int j = 0; j < seg; j++)
-            {
-                int a0 = b + i * (seg + 1) + j, a1 = a0 + seg + 1;
-                idx.Add(a0); idx.Add(a1); idx.Add(a1 + 1);
-                idx.Add(a0); idx.Add(a1 + 1); idx.Add(a0 + 1);
-            }
     }
 
     // ------------------------------------------------------------------ hand: claws

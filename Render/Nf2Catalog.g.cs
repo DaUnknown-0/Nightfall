@@ -8,27 +8,27 @@ namespace Nightfall;
 
 internal static class Nf2Catalog
 {
-    public const string Tag = "v7";
+    public const string Tag = "v8";
 
     public static readonly (string key, long size, string sha)[] Files =
     {
-        ("skeld", 37659876L, "6b32ad66540332b3c699adf8a063ad59afbd343efd9093c02a3c171f4710e4e1"),
-        ("mira", 33823397L, "1422412bcbeb15d0850212c7e92d40360d76861c818312aec6572c47b369d2b5"),
-        ("polus", 31173813L, "ac87671af800ea04762b8424245fa8960bd1ba6aa21a8349d650889ee1beef93"),
-        ("airship", 37679460L, "0354f8e577ff0d81b43e4dbed00d69d3884d92a79d5851829aaef458b6bc0cbd"),
-        ("fungle", 39432422L, "efb1db3c1bca02acdfbbc7b35ee030299d77134ebda559f2106709de9344cc37"),
-        ("museum", 34799619L, "3fffa6b838b2f326cbf211a0a72cd1d786987e896971656b2a811a2ac94be399"),
-        ("wald", 30913502L, "6a35bb93bdcce1ad2da8d9f9411d333f9112c071c625c06343a97e4dca46e7fe"),
-        ("park", 30481112L, "830ff3f54e1c4e560d968d295bce51c6ad5258887c4caa5bc59255fdf9cda1d7"),
-        ("graveyard", 39870741L, "c126bc88c0d688c904d131bfd9422196712fbfc9903fae905a2e2f02de0dbaae"),
-        ("villa", 32606918L, "2d13040460e3a6f1bb3b6e8c440bbf586a85ca56f69114eadea07e3ef5594471"),
-        ("train", 19369391L, "a7686f1935ca01d7219ddd54f1ccac202d078da171b46b8cf9f308b13fc14e0e"),
-        ("villa_large", 36969398L, "40dcd3f44015c9353efeae49fbfdc4ad3b5cff11e21215afc8795f26160298d9"),
-        ("wintermanor", 37298583L, "1cb419d92410d3cbb5809a1ecf3bc6a34fd0adc142b884d7eaa9304b9a0ff6a3"),
-        ("amberhive", 35218370L, "b24fc79cad93a93667676f4d4600ea99199f5c2741f4dfb9328116d52199a203"),
-        ("amberhive_2f", 36372861L, "1d3410c1050cbaced13e6b0ce386dc45d5b1255e6333343b068fa37af4892777"),
+        ("skeld", 34393533L, "15dd8645347bd5a6346938d53a98f91b2da1ec65e232c800a187da1d3c8555d4"),
+        ("mira", 31460342L, "6e016ad8b15bd4546ae518eb97aa7c2eb8ac57d1099d5843dda24d923643d109"),
+        ("polus", 27449380L, "3e2825ce49b38c1b397c85c8049979e19ff0bf1f4022e24a7c00605e7fd57444"),
+        ("airship", 35521600L, "de035799fd26be1726149836f1fc89b028e9e56b9e475d83e8bfbd3a7afba778"),
+        ("fungle", 34286952L, "252b014179f4d9e9d2a94c890f1d318ad4216abb3e75cf098c4014ca7d041ebe"),
+        ("museum", 31321132L, "39bf6a6a66d0c483cb879c1af92a2e373176574767292baac34ef38e2da92c8f"),
+        ("wald", 26909082L, "55ebcaba686c58ae0ceb55349d7369084ec37bbdb406ab9cfd937c1c4234d12f"),
+        ("park", 26766196L, "b93e8c845c8b865fed6e69c3b75f3a959e2c1452ff8bb4adb933f590c89db2b2"),
+        ("graveyard", 35941228L, "b4ea734ea6f7e982d4ba66b9c709e361c43a014be8ea30ee08c499853e5657c7"),
+        ("villa", 28693093L, "932ad51b1ccfb57fae3d42008dea0b590171a09704d5d51b6f03ec41f76e4124"),
+        ("train", 17425734L, "eb2d2c0f2499f54e921b6850f42d803ba30744fb06c80c3fc5f2f950d3c6557a"),
+        ("villa_large", 32921001L, "ae0e1085d2ed5b11c49764bf9513878445e01dc1abc975386ccbd904c70e79d4"),
+        ("wintermanor", 33139955L, "00d3b20cd28e2ef20bb3c126322c7d1cd7b1926cdcad3199a82a20adc62d05c4"),
+        ("amberhive", 28265786L, "d3debcd9b18530c158f918e7d41c9e933053d5556bc41455bfbb223835d39b7a"),
+        ("amberhive_2f", 29713328L, "429ac6fb435402000b3c27c6a40e5a01631a293dc505ebc5c4ea5539900fedde"),
         ("krampusmarket", 29568613L, "5447c7a9f7953f1f003f0b4c4386eff154bf13ba78136b6963eaf3c6a4105ba6"),
-        ("glacier", 32327324L, "a0d0f2d69133c4c42624e9cc7c42fe03355a56754504730c1ec7d4f5c58d826d"),
-        ("polarwinter", 21942079L, "4aa0b20bf978938dbfcaaa94cf9a64fe6963d5bf1c277197ff647e226daedf02"),
+        ("glacier", 27236258L, "1fa97e8e76dd09f72fde35c0793b30e7af7198139598587969b22436fa70294c"),
+        ("polarwinter", 19939368L, "24b98af8d234744b689b95b7d0b61ad9d302ae351f05de709fe908f494ff9fd8"),
     };
 }

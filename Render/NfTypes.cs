@@ -54,6 +54,7 @@ public struct ViewParams
     public float PersonRange;       // people further than this are never shown
     public float LightLevel;        // 0 = night (ambient "dark"), 1 = lights on (ambient "lit")
     public float Fade;              // 0..1, the fade-in after the view comes up
+    public Color HandColor;         // colour of the local player's suit, for the glove in the picture
 
     public static ViewParams Default => new()
     {
@@ -65,6 +66,7 @@ public struct ViewParams
         PersonRange = 5.5f,
         LightLevel = 0f,
         Fade = 1f,
+        HandColor = new Color(0.7f, 0.7f, 0.7f, 1f),
     };
 }
 
